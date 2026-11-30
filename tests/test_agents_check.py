@@ -16,7 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import pytest
 from fastapi.testclient import TestClient
@@ -180,6 +180,8 @@ def break_it(app: Checked, code: str) -> None:
             "helper", card=stub_card("helper", input_modes=("image/png",))
         ),
         "no_interface": lambda: make_stub("helper", card=stub_card("helper", binding="GRPC")),
+        # Feature 006, request 3: the card's own request is refused.
+        "card_needs_credential": lambda: make_stub("helper", card_status=401, card_body=b""),
     }
     app.transport.down = code == "no_answer"
     app.transport.hang = code == "timeout"
@@ -192,7 +194,14 @@ def mend_it(app: Checked) -> None:
     app.transport.app = app.stub.app
 
 
-CODES = list(SENTENCES)
+# Every code a card read finds, apart from the three of a connection to a remote agent, which
+# an in-process stand-in cannot give: a certificate, a forbidden destination, and a name that
+# does not resolve are each reached in `test_agent_refusals.py` (feature 006, request 3).
+CODES = [
+    code
+    for code in get_args(CardCode)
+    if code not in ("certificate", "host_forbidden", "name_unresolved")
+]
 
 
 @pytest.mark.parametrize("code", CODES)

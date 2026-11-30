@@ -697,6 +697,7 @@ def make_stub(
     card_host: str | None = None,
     card_scheme: str | None = None,
     repeat_token: bool = False,
+    declare_token: bool = True,
 ) -> StubAgent:
     """Build a stand-in agent. Its JSON-RPC endpoint is at the path its card advertises.
 
@@ -711,7 +712,9 @@ def make_stub(
     ``card_token``. ``redirect_rpc_to`` answers the JSON-RPC route with a 307 to that address.
     ``card_host`` and ``card_scheme`` make the card's interface name that host and scheme,
     the port and the path kept. ``repeat_token`` puts the bearer token each message carried
-    into the reply, the first working status, and a ``fail`` task's failure.
+    into the reply, the first working status, and a ``fail`` task's failure. With
+    ``declare_token=False`` the card asks for nothing, while the token is still required: an
+    agent that asks for a credential its card does not declare (request 3).
     """
     if card_encoding not in (None, "gzip"):
         raise ValueError(f"unknown card_encoding: {card_encoding}")
@@ -725,11 +728,14 @@ def make_stub(
     card = card or stub_card(name)
     rpc_path = urlsplit(card.supported_interfaces[0].url).path or "/"
     moved = card_host is not None or card_scheme is not None
-    if (token is not None and "bearer" not in card.security_schemes) or moved:
+    if not declare_token and token is None:
+        raise ValueError("declare_token=False needs a token")
+    declares = token is not None and declare_token
+    if (declares and "bearer" not in card.security_schemes) or moved:
         # A copy, so the card a test passed in stays as it was.
         given, card = card, AgentCard()
         card.CopyFrom(given)
-        if token is not None and "bearer" not in card.security_schemes:
+        if declares and "bearer" not in card.security_schemes:
             _require_bearer(card)
         if moved:
             interface = card.supported_interfaces[0]

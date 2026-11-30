@@ -3,8 +3,13 @@
 One function, ``read_card``, makes the one request that reads a card: at startup, for an add,
 a move, and a check, and when a link connects later. It reads at most one megabyte, follows
 no redirect, and either returns the card or raises a ``CardError`` whose ``CardProblem`` is
-one of nine codes, each with a sentence the service words itself (FR-007, FR-016). Nothing an
+one of its codes, each with a sentence the service words itself (FR-007, FR-016). Nothing an
 agent or a library said is in such a sentence, and neither is the address.
+
+Feature 006 adds the reasons a remote agent brings (research R10): ``failure_code`` finds in
+a failure's chain a credential refused, a certificate not accepted, a host that leads where
+agents may not be, or a name that does not resolve. A refusal of a call is a ``Refusal``,
+since a card read never finds one.
 
 ``card_details`` gives what is kept, shown, and used to describe an agent's tools: the card's
 texts, cut and with every known address removed (FR-002, FR-028). ``cleaned`` removes from
@@ -13,6 +18,8 @@ kept details an address that became known after they were read.
 
 import asyncio
 import json
+import socket
+import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -21,6 +28,8 @@ import httpx
 from a2a.client.card_resolver import parse_agent_card
 from a2a.types import AgentCard
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
+
+from freyja_agent.delegates.agent_transport import ForbiddenDestination
 
 JSONRPC = "JSONRPC"
 
@@ -48,11 +57,20 @@ CardCode = Literal[
     "credential_missing",
     "no_text",
     "no_interface",
+    # Feature 006 (FR-016, research R10).
+    "card_needs_credential",
+    "certificate",
+    "host_forbidden",
+    "name_unresolved",
 ]
+# What a call to an agent can meet and a card read cannot: a request answered 401 or 403
+# (feature 006, FR-017).
+RefusalCode = Literal["credential_refused", "undeclared_credential"]
+ProblemCode = CardCode | RefusalCode
 
 # One fixed sentence per way of failing (data-model.md "Card problem"). ``timeout`` takes the
 # number of seconds.
-SENTENCES: dict[CardCode, str] = {
+SENTENCES: dict[ProblemCode, str] = {
     "no_answer": "Nothing answered at the address.",
     "timeout": "The agent did not answer within {seconds} seconds.",
     "no_card": "Something answered at the address, but it served no agent card.",
@@ -65,6 +83,14 @@ SENTENCES: dict[CardCode, str] = {
     "credential_missing": "The agent asks for a bearer token, and none is configured for it.",
     "no_text": "The agent's card does not accept text messages.",
     "no_interface": "The agent's card offers no JSON-RPC interface.",
+    # Feature 006 (FR-016): each worded wholly by the service, holding no token, address,
+    # host, or text of an agent or a library.
+    "card_needs_credential": "The agent's card cannot be read without a credential.",
+    "certificate": "The agent's certificate was not accepted.",
+    "host_forbidden": "The agent's host leads to an address agents may not be at.",
+    "name_unresolved": "The agent's host name could not be resolved.",
+    "credential_refused": "The agent refused the credential Freyja presented.",
+    "undeclared_credential": "The agent asks for a credential its card does not declare.",
 }
 
 
@@ -79,6 +105,76 @@ class CardProblem:
     def of(cls, code: CardCode, *, seconds: float | None = None) -> "CardProblem":
         shown = f"{seconds:g}" if seconds is not None else ""
         return cls(code, SENTENCES[code].format(seconds=shown))
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A request the agent answered 401 or 403 (feature 006, FR-017): a code, and the
+    service's own sentence for it."""
+
+    code: RefusalCode
+    message: str
+
+    @classmethod
+    def of(cls, code: RefusalCode) -> "Refusal":
+        return cls(code, SENTENCES[code])
+
+
+# The statuses that refuse a request for its credential.
+_REFUSING = frozenset({401, 403})
+
+
+def _chain(exc: BaseException) -> list[BaseException]:
+    """``exc`` and every exception behind it, by cause and by context, each once.
+
+    httpx keeps a resolver's and a TLS handshake's error as the context of its own, not as
+    its cause (request 1, note 7), so both links are followed.
+    """
+    seen: list[BaseException] = []
+    waiting: list[BaseException] = [exc]
+    while waiting:
+        current = waiting.pop(0)
+        if any(current is known for known in seen):
+            continue
+        seen.append(current)
+        waiting += [
+            behind for behind in (current.__cause__, current.__context__) if behind is not None
+        ]
+    return seen
+
+
+def failure_code(
+    exc: BaseException, *, card: bool = False, presented: bool = False
+) -> ProblemCode | None:
+    """The fixed reason a failure to reach an agent has, or None (feature 006, research R10).
+
+    ``card`` says the failure is the card's own request's; ``presented`` that the request
+    carried the agent's token. A 401 or 403 is ``card_needs_credential`` on the card's
+    request, ``credential_refused`` on a call the token went with, and
+    ``undeclared_credential`` on one it did not, since the card asked for none. A failure
+    that is none of these is None, and keeps the handling feature 005 gives it.
+    """
+    for found in _chain(exc):
+        if isinstance(found, httpx.HTTPStatusError):
+            if found.response.status_code in _REFUSING:
+                if card:
+                    return "card_needs_credential"
+                return "credential_refused" if presented else "undeclared_credential"
+        elif isinstance(found, ssl.SSLCertVerificationError):
+            return "certificate"
+        elif isinstance(found, ForbiddenDestination):
+            return "host_forbidden"
+        elif isinstance(found, socket.gaierror):
+            return "name_unresolved"
+    return None
+
+
+def call_problem(exc: BaseException, *, presented: bool) -> "CardProblem | Refusal | None":
+    """What a call's failure is, as the problem a link records, or None (research R10)."""
+    code = failure_code(exc, presented=presented)
+    if code in ("credential_refused", "undeclared_credential"):
+        return Refusal.of(code)
+    return CardProblem.of(code) if code is not None else None
 
 
 class CardError(Exception):
@@ -270,8 +366,10 @@ async def read_card(
             code = found.code
     except (TimeoutError, httpx.TimeoutException):
         code = "timeout"
-    except httpx.ConnectError:
-        code = "no_answer"
+    except httpx.ConnectError as exc:
+        # Feature 006: a certificate, a forbidden destination, or a name that does not
+        # resolve has a reason of its own (research R10).
+        code = _card_failure(exc) or "no_answer"
     except Exception:
         code = "unreadable"
     if code is not None:
@@ -283,6 +381,12 @@ async def read_card(
     if code is not None:
         raise CardError(code)
     return card
+
+
+def _card_failure(exc: BaseException) -> CardCode | None:
+    """The reason a card's connection failed with, among those a card read can find."""
+    code = failure_code(exc, card=True)
+    return None if code in ("credential_refused", "undeclared_credential") else code
 
 
 def _parsed(body: bytes) -> AgentCard | None:
@@ -303,6 +407,9 @@ async def _card_body(http: httpx.AsyncClient, url: str) -> bytes | CardProblem:
     try:
         if response.status_code in _REDIRECTS:
             return CardProblem.of("redirect")
+        if response.status_code in _REFUSING:
+            # Feature 006: the card itself asks for a credential (FR-016).
+            return CardProblem.of("card_needs_credential")
         if response.status_code != 200:
             return CardProblem.of("no_card")
         if response.headers.get("content-encoding", "identity").strip().lower() != "identity":

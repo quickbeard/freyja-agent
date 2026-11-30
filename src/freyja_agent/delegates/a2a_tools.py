@@ -70,7 +70,7 @@ from freyja_agent.delegates.a2a_agents import (
     state_name,
 )
 from freyja_agent.delegates.addresses import TOKENS
-from freyja_agent.delegates.agent_cards import SENTENCES, CardError
+from freyja_agent.delegates.agent_cards import SENTENCES, CardError, Refusal
 from freyja_agent.delegates.mcp_tools import DelegateTool
 from freyja_agent.runtime.agent_tasks import (
     PENDING_STATES,
@@ -654,6 +654,17 @@ def outcome_text(agent: str, task_id: str, state: str, text: str) -> tuple[str, 
     return f"Agent '{agent}' task {task_id} {why}.{detail}", False
 
 
+def refused_text(agent: str, refusal: Refusal, *, task_stays: bool = False) -> str:
+    """The error result of a request the agent refused for its credential (feature 006,
+    FR-017, contracts/agents-api.md "Error results in a run"). It holds no token, address,
+    or text of the agent's."""
+    if refusal.code == "credential_refused":
+        text = f"Agent '{agent}' refused the credential Freyja presented."
+    else:
+        text = f"Agent '{agent}' asks for a credential its card does not declare."
+    return f"{text} The task stays pending." if task_stays else text
+
+
 def pending_text(agent: str, task_id: str) -> str:
     return (
         f"Agent '{agent}' is still working on task {task_id}; it is pending, and Freyja will "
@@ -697,6 +708,11 @@ async def _record(
                 f"Agent '{link.name}' did not acknowledge the task within "
                 f"{link.call_timeout:g} seconds; it may or may not have received it."
             ), False
+        if outcome.refusal is not None:
+            # Feature 006: the service's own words, and the message is not sent again (FR-017).
+            # An answer is to a task that exists, which stays pending while it is.
+            stays = before in PENDING_STATES
+            return refused_text(link.name, outcome.refusal, task_stays=stays), False
         if outcome.unreachable:
             return f"Agent '{link.name}' could not be reached: {outcome.error}", False
         return (
@@ -705,7 +721,12 @@ async def _record(
         )
     task = outcome.task
     state = outcome.state or "working"
-    if outcome.timed_out or state == "working":
+    if outcome.refusal is not None:
+        # Feature 006: acknowledged, then a check of the task was refused. The task is kept
+        # as pending, and read once the refusal is lifted; the run is told in the service's
+        # words that the agent refused, as for any request it refused (FR-017).
+        result, ok = refused_text(link.name, outcome.refusal, task_stays=True), False
+    elif outcome.timed_out or state == "working":
         # Acknowledged and still working at the limit: pending, watched by the worker, and
         # reported in this thread once it changes (FR-017, FR-019).
         result, ok = pending_text(link.name, task.id), True
@@ -881,6 +902,9 @@ async def _cancel(
     ``limit`` is what is left of the call time limit when the card had to be read first.
     """
     name, task_id = link.name, task.task_id
+    # Whether the client the cancel goes with presents the token, taken before the call: a
+    # reading meanwhile may give the link another (feature 006, research R10).
+    presented = link.presents
     try:
         answer = await link.cancel(task_id, limit=limit)
     except TaskNotCancelableError:
@@ -903,10 +927,8 @@ async def _cancel(
             f"{link.call_timeout:g} seconds; it may or may not have canceled it. The task stays "
             "pending."
         ), False
-    except A2AClientError as exc:  # the request never got an answer from the agent
-        error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
-        link.mark(False, error)
-        return f"Agent '{name}' could not be reached: {error}. The task stays pending.", False
+    except A2AClientError as exc:  # no answer, or an answer that refused the request
+        return _unreached(link, exc, presented), False
     except A2AError as exc:  # the agent answered with a refusal
         link.mark(True)
         why = link.describe(link.foreign(str(exc)) or type(exc).__name__)
@@ -915,9 +937,7 @@ async def _cancel(
             False,
         )
     except Exception as exc:  # unreachable or a protocol error; the task stays pending
-        error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
-        link.mark(False, error)
-        return f"Agent '{name}' could not be reached: {error}. The task stays pending.", False
+        return _unreached(link, exc, presented), False
     link.mark(True)
     state = state_name(answer.status.state)
     if state == "canceled":
@@ -944,13 +964,35 @@ async def _cancel(
     ), True
 
 
+def _unreached(link: AgentLink, exc: BaseException, presented: bool) -> str:
+    """The result of a cancel that met no answer, or a refusal; the task stays pending.
+
+    Feature 006: a 401 or 403 is the agent's refusal of the credential, not a failure to
+    reach it, and a certificate, a host, or a name has a reason of its own, in the service's
+    words (research R10). Anything else keeps feature 005's form.
+    """
+    problem = link.failed_call(exc, request="cancel", presented=presented)
+    if isinstance(problem, Refusal):
+        return refused_text(link.name, problem, task_stays=True)
+    if problem is not None:
+        return (
+            f"Agent '{link.name}' could not be reached: {problem.message} The task stays pending."
+        )
+    error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
+    link.mark(False, error)
+    return f"Agent '{link.name}' could not be reached: {error}. The task stays pending."
+
+
 async def _already_ended(
     link: AgentLink, store: AgentTaskStore, task: AgentTaskRecord
 ) -> tuple[str, bool]:
+    presented = link.presents
     try:
         found = await link.get_task(task.task_id)
     except Exception as exc:  # the outcome is then left to the watcher
-        link.mark(False, link.foreign(str(exc)) or type(exc).__name__)
+        # A refusal marks the link refused, so the watcher waits too (feature 006, FR-017).
+        if link.failed_call(exc, request="task status", presented=presented) is None:
+            link.mark(False, link.foreign(str(exc)) or type(exc).__name__)
         return (
             f"Agent '{link.name}' task {task.task_id} had already ended, so it was not canceled."
         ), True

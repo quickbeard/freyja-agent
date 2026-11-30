@@ -33,29 +33,45 @@ the end of the file fails when a route of ``api/agents.py``, or a refusal code t
 ``contracts/openapi.yaml`` gives a route, is driven by no part.
 """
 
+import contextlib
+import itertools
 import json
 import logging
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 from freyja_agent.api import agents as agents_api
 from freyja_agent.config import canonical_address, destination
-from freyja_agent.delegates.agent_cards import SENTENCES
+from freyja_agent.delegates.agent_cards import SENTENCES, CardCode
+from freyja_agent.delegates.agent_transport import CheckedTransport
 from tests.a2a_stub import StubAgent, make_stub, stub_card
 from tests.asgi_stream import StreamingASGITransport
 from tests.conftest import A2aApp
 from tests.fakes import ScriptedChatModel
-from tests.nowhere import Seen, addresses, found, kept, no_address, no_host, strings
+from tests.nowhere import (
+    KEY,
+    NEW_KEY,
+    Seen,
+    addresses,
+    found,
+    kept,
+    no_address,
+    no_host,
+    strings,
+)
 from tests.test_a2a_gate import propose
 from tests.test_a2a_handoff import DONE, handoff, tool_results
 from tests.test_a2a_pending import tick
+from tests.test_agent_refusals import Through, self_signed, tls_listener, unresolvable
+from tests.test_agent_transport import ALLOWED, Dialler, resolver
 from tests.test_agents_approval import (
     BLOCKED,
     ELSEWHERE,
@@ -472,6 +488,138 @@ def test_a_remote_address_and_its_host_are_in_nothing_outside_the_agents_answers
     assert any(addresses(answer) for answer in answers)
 
 
+# Part 7 (feature 006, T050): the lines of a refusal and of an agent that cannot be used, for
+# each reason, about environment agents on a remote host. Their addresses and the host are
+# found in nothing: not in an answer, a stream, a thread, or any line logged. The part drives
+# no route of the Agents section beyond the list and a check that answers, so it notes
+# nothing for the check at the end of the file.
+
+REASON_HOST = "reasons-agents.example"
+REASON_PORTS = {
+    "refusing": 9781,
+    "undeclared": 9782,
+    "vault": 9783,
+    "far": 9784,
+    "lost": 9785,
+    "forged": 9786,
+}
+
+
+def test_an_address_is_in_no_refusal_and_no_line_about_an_agent_that_cannot_be_used(
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    def call(tool: str, call_id: str, **args: Any) -> AIMessage:
+        return AIMessage(content="", tool_calls=[{"id": call_id, "name": tool, "args": args}])
+
+    numbers = itertools.count(1)
+    refusing = make_stub(
+        "refusing",
+        card=stub_card("refusing", description=f"I am {REASON_HOST}:9781."),
+        token=KEY,
+        task_ids=lambda: f"task-{next(numbers)}",
+    )
+    stubs = {
+        "refusing": refusing,
+        # Answers 401 to a card that asks for nothing.
+        "undeclared": make_stub("undeclared", token=NEW_KEY, declare_token=False),
+        # A card that cannot be read without a credential.
+        "vault": make_stub("vault", token=NEW_KEY, card_token=True),
+        "far": make_stub("far"),
+        "lost": make_stub("lost"),
+        "forged": make_stub("forged"),
+    }
+    model = ScriptedChatModel(
+        script=[
+            call("handoff_to_refusing", "h1", message="hold: report"),
+            AIMessage(content="Held."),
+            call("cancel_refusing_task", "x1", task_id="task-1"),
+            AIMessage(content="Not canceled."),
+            *(call(f"handoff_to_{name}", f"h-{name}", message="Hello.") for name in REASON_PORTS),
+            AIMessage(content="None of them."),
+        ]
+    )
+    made = make_a2a_app(
+        model,
+        {
+            name: {"url": f"https://{REASON_HOST}:{port}", "token": KEY, "read_only": True}
+            for name, port in REASON_PORTS.items()
+        },
+        stubs=stubs,
+        a2a_agent_hosts=[f"{REASON_HOST}:{port}" for port in REASON_PORTS.values()],
+        a2a_call_timeout_seconds=0.3,
+        a2a_poll_interval_seconds=10.0,
+    )
+    forbidden, _ = resolver(["127.0.0.1"])
+    made.transports["far"] = Through(CheckedTransport(inner=Dialler(), resolve=forbidden))
+    made.transports["lost"] = Through(CheckedTransport(inner=Dialler(), resolve=unresolvable))
+    answers: list[Any] = []
+
+    with contextlib.ExitStack() as stack:
+        port = stack.enter_context(tls_listener(self_signed(tmp_path)))
+        signed_by_none, _ = resolver([ALLOWED])
+        made.transports["forged"] = Through(
+            CheckedTransport(inner=Dialler(port), resolve=signed_by_none)
+        )
+        with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+            seen = Seen(client, sse_events)
+            held = seen.stream("/threads/w-1/runs", {"message": "Hold."}, debug="true")
+            assert held[-1] == ("end", {"status": "completed"})
+            # The agent now asks for another token than the one Freyja holds.
+            refusing.token = NEW_KEY
+            tick(client, made.runtime)
+            seen.stream("/threads/w-1/runs", {"message": "Cancel."}, debug="true")
+            handed = seen.stream("/threads/w-2/runs", {"message": "Hello."}, debug="true")
+            for thread in ("w-1", "w-2"):
+                seen.state(thread)
+            seen.call("GET", "/tools")
+            # The list before the checks: a check that reads a card lists its agent again.
+            answers.append(client.get("/agents").json())
+            for name in REASON_PORTS:
+                checked = client.post(f"/agents/env.{name}/check")
+                assert checked.status_code == 200, checked.text
+                seen.texts.append(checked.text)
+            answers.append(client.get("/agents").json())
+            in_threads = kept(made.runtime.agent.checkpointer)
+            refusing.release()
+
+    # What was driven happened: a refusal of each kind and each reason.
+    reasons = {agent["name"]: agent["reason"] for agent in answers[0]["agents"]}
+    assert reasons == {
+        "refusing": SENTENCES["credential_refused"],
+        "undeclared": SENTENCES["undeclared_credential"],
+        "vault": SENTENCES["card_needs_credential"],
+        "far": SENTENCES["host_forbidden"],
+        "lost": SENTENCES["name_unresolved"],
+        "forged": SENTENCES["certificate"],
+    }
+    assert all(len(tool_results(handed, f"handoff_to_{name}")) == 1 for name in REASON_PORTS)
+    lines = [record.getMessage() for record in caplog.records]
+    for start in (
+        "Agent refusing refused a request (task status): ",
+        "Agent refusing refused a request (cancel): ",
+        "Agent refusing refused a request (message): ",
+        "Agent undeclared refused a request (message): ",
+        *(f"Agent {name} cannot be used: " for name in ("vault", "far", "lost", "forged")),
+    ):
+        assert any(line.startswith(start) for line in lines), start
+
+    ports = tuple(REASON_PORTS.values())
+    texts = [*seen.texts, *in_threads]
+    no_host(texts, REASON_HOST)
+    no_address(texts, *ports)
+    lines += [caplog.handler.format(record) for record in caplog.records]
+    no_host(lines, REASON_HOST)
+    no_address(lines, *ports)
+    for answer in answers:
+        # Environment agents only: no address is given, even in `url`.
+        assert addresses(answer) == []
+        no_host(strings(answer), REASON_HOST)
+        no_address(strings(answer), *ports)
+
+
 # Part 2 (T069): checks.
 
 CHECKED_PORT = 9741
@@ -513,7 +661,21 @@ def broken(code: str) -> StubAgent:
         "no_interface": lambda: make_stub(
             "helper", card=stub_card("helper", binding="GRPC", description=saying())
         ),
+        # Feature 006, request 3: a card that is refused without a credential.
+        "card_needs_credential": lambda: make_stub(
+            "helper", card_status=401, card_body=saying().encode()
+        ),
     }.get(code, lambda: make_stub("helper"))()
+
+
+# The card problems a check of an in-process stand-in can meet: a certificate, a forbidden
+# destination, and a name that does not resolve need the remote agent's transport, and are
+# driven in part 7.
+CHECKED_CODES = [
+    code
+    for code in get_args(CardCode)
+    if code not in ("certificate", "host_forbidden", "name_unresolved")
+]
 
 
 def test_an_address_is_in_nothing_a_check_returns_or_logs(
@@ -552,7 +714,7 @@ def test_an_address_is_in_nothing_a_check_returns_or_logs(
 
         # One that fails, for each card problem, with what the stand-in serves naming both
         # addresses; then the same agent answering again.
-        for code in SENTENCES:
+        for code in CHECKED_CODES:
             helper_transport.down = code == "no_answer"
             helper_transport.hang = code == "timeout"
             helper_transport.app = broken(code).app
@@ -592,8 +754,9 @@ def test_an_address_is_in_nothing_a_check_returns_or_logs(
         listed = client.get("/agents")
         answers.append(listed.json())
 
-    # One more since feature 006: a check that finds `credential_missing`.
-    assert len(results) == 15 and len(refusals) == 5
+    # Two more since feature 006: checks that find `credential_missing` and
+    # `card_needs_credential`.
+    assert len(results) == 16 and len(refusals) == 5
     # A check's answer holds no address at all, and neither does a refusal.
     no_address(results, *CHECK_PORTS)
     no_address(refusals, *CHECK_PORTS)
@@ -610,7 +773,7 @@ def test_an_address_is_in_nothing_a_check_returns_or_logs(
     # Every log record at every level, with its arguments and its traceback.
     logged = [record.getMessage() for record in caplog.records]
     logged += [caplog.handler.format(record) for record in caplog.records]
-    assert sum("Agent checked: helper" in line for line in logged) == 2 * 12
+    assert sum("Agent checked: helper" in line for line in logged) == 2 * 13
     assert sum("Agent checked: desk" in line for line in logged) == 2 * 3
     no_address(logged, *CHECK_PORTS)
 

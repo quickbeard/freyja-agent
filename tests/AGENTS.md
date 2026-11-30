@@ -36,7 +36,8 @@ root of the repository.
   bearer token (`token`, and `card_token` for its card too), recording each request's path and
   whether it carried the header and the right token (`record.headers`, `record.authorized`),
   redirect its JSON-RPC route (`redirect_rpc_to`), name another place on its card
-  (`card_host`, `card_scheme`), and repeat the token it was sent (`repeat_token`); a card
+  (`card_host`, `card_scheme`), and repeat the token it was sent (`repeat_token`), and require a token its card does not
+  declare (`declare_token=False`); a card
   may ask for an API key instead of a bearer token (`stub_card(security_kind="api_key")`);
   served by hand it takes `--host` and `--token`;
 

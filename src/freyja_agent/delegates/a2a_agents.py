@@ -59,6 +59,8 @@ from freyja_agent.delegates.agent_cards import (
     CardError,
     CardProblem,
     Credential,
+    Refusal,
+    call_problem,
     card_credential,
     card_details,
     read_card,
@@ -251,6 +253,17 @@ class AgentLink:
         self.reachable = False
         self.checked_at = datetime.now(UTC)
         self.error: str | None = None
+        # Feature 006 (FR-016, research R10): the fixed reason of the most recent failure,
+        # when it has one; ``error`` is then its sentence. None while reachable, and for a
+        # failure feature 005 words with what a library said.
+        self.problem: CardProblem | Refusal | None = None
+        # The refusal the agent answered a request with (401 or 403), until a message a run
+        # sent is accepted. While there is one, the worker reads none of the agent's tasks,
+        # so a refused token is not presented every round, and the agent is listed with it
+        # whatever else succeeds (FR-017). A new link starts without one.
+        self._refusal: Refusal | None = None
+        # Whether the client presents the token: the card read last asked for one.
+        self.presents = False
         self.call_timeout = call_timeout
         self.client: Client | None = None
         # Told when the card details of an environment agent change, so that the tools built
@@ -291,23 +304,86 @@ class AgentLink:
         # Tokens and addresses go before the cut, so no part of either is kept (FR-021).
         return scrub_about_agents(text)[:ERROR_TEXT_LIMIT]
 
-    def mark(self, reachable: bool, error: str | None = None) -> None:
+    def mark(
+        self,
+        reachable: bool,
+        error: str | None = None,
+        *,
+        problem: CardProblem | Refusal | None = None,
+    ) -> None:
         """Record the outcome of the most recent attempt to use the agent.
 
         While the link holds no usable card, what is known of the agent is what its last
         card read found, and nothing is sent over the link. A call that was under way when
         the card stopped being usable can still end, well or badly: its ending says nothing
         of whether the agent can be used now, and is not recorded (005 FR-021).
+
+        A ``problem`` is a failure with a fixed reason (feature 006): its sentence is the
+        error, in place of ``error``.
         """
         if not self.connected:
             return
-        self._note(reachable, error)
+        self._note(reachable, error, problem)
 
-    def _note(self, reachable: bool, error: str | None = None) -> None:
+    @property
+    def refused(self) -> bool:
+        """Whether a refusal stands (FR-017): the worker then reads none of the tasks."""
+        return self._refusal is not None
+
+    def _note(
+        self,
+        reachable: bool,
+        error: str | None = None,
+        problem: CardProblem | Refusal | None = None,
+    ) -> None:
+        if reachable and self._refusal is not None:
+            # A card read, a cancel, or a task's status that succeeded says nothing that
+            # lifts a refusal: only an accepted message, a new link, or a start does. Until
+            # then the agent is listed with it, as the worker keeps to it (FR-017).
+            reachable, problem = False, self._refusal
         self.tried = True
         self.reachable = reachable
         self.checked_at = datetime.now(UTC)
-        self.error = None if reachable else self.describe(error or "")
+        self.problem = None if reachable else problem
+        if reachable:
+            self.error = None
+        elif problem is not None:
+            self.error = problem.message
+        else:
+            self.error = self.describe(error or "")
+
+    def failed_call(
+        self, exc: BaseException, *, request: str, presented: bool | None = None
+    ) -> CardProblem | Refusal | None:
+        """Classify a call's failure, and record it when it has a fixed reason (feature 006,
+        research R10).
+
+        ``request`` names the call for the log: ``message``, ``task status``, or ``cancel``.
+        ``presented`` says whether the call's client presented the token; by default the
+        link's own client's. A refusal marks the link refused and is logged naming the
+        agent, its sentence, and nothing else (FR-017, FR-027). Any other reason is recorded
+        as the agent's error. Returns None for a failure with no fixed reason, which the
+        caller handles as feature 005 does.
+        """
+        problem = call_problem(exc, presented=self.presents if presented is None else presented)
+        if isinstance(problem, Refusal):
+            self._refusal = problem
+            logger.warning(
+                "Agent %s refused a request (%s): %s Its pending tasks are not checked until a "
+                "message to it is accepted, its token is changed, or the service starts again",
+                self.name,
+                request,
+                problem.message,
+            )
+        if problem is not None:
+            self.mark(False, problem=problem)
+        return problem
+
+    def accepted(self) -> None:
+        """A message a run sent was accepted: the worker reads the agent's tasks again
+        (FR-017). Called when the acknowledgment arrives, so a refusal another call meets
+        afterwards stands."""
+        self._refusal = None
 
     async def _card_and_client(
         self, card: AgentCard | None, left: float
@@ -336,6 +412,7 @@ class AgentLink:
             client = ClientFactory(config).create(
                 pinned_card(card, self.config.url), interceptors=interceptors
             )
+            self.presents = bool(interceptors)
             return card, client
         except CardError as error:
             return error.problem
@@ -368,7 +445,7 @@ class AgentLink:
             # found is the most recent thing known of it: no answer in its time.
             problem = CardProblem.of("timeout", seconds=limit)
             if not self.connected:
-                self._note(False, problem.message)
+                self._note(False, problem=problem)
             raise CardError.of(problem)
         try:
             if card is None and self._readings != seen:
@@ -390,6 +467,8 @@ class AgentLink:
             self.client = client
             self.streaming = card.capabilities.streaming
             self.connected = True
+            # A refusal stands across a reading, and is listed (``_note``): the card carries
+            # no token, so it says nothing of whether the agent takes one.
             self._note(True)
             details = card_details(card, scrub_about_agents)
             self.last_read = details
@@ -406,8 +485,9 @@ class AgentLink:
         self._readings += 1
         self._problem = problem
         self.client = None
+        self.presents = False
         self.connected = False
-        self._note(False, problem.message)
+        self._note(False, problem=problem)
 
     async def get_task(self, task_id: str) -> Task:
         """Read a task's status within the call time limit; raises what the agent raised.
@@ -488,6 +568,10 @@ class SendOutcome:
     read from the clock ``send_message`` was given: a task starts then, not when the call ends
     (FR-017, FR-021).
 
+    ``refusal`` is set when the agent answered the message 401 or 403, or answered a check
+    of the task the message started that way (feature 006, FR-017): the result is then the
+    service's own sentence.
+
     ``progress`` is the last progress text the send received (``progress_text``), and
     ``progress_seen`` the event loop's clock when it first received that text. They live for
     one send, and are how the hand-off's last progress reaches the task's row
@@ -500,6 +584,9 @@ class SendOutcome:
     error: str | None = None
     unreachable: bool = False
     malformed: str | None = None
+    refusal: Refusal | None = None
+    # Whether the acknowledgment lifted the link's refusal already (feature 006).
+    lifted: bool = False
     acknowledged_at: datetime | None = None
     progress: str | None = None
     progress_seen: float | None = None
@@ -606,6 +693,7 @@ async def _send(
         kind = event.WhichOneof("payload")
         if kind == "message":
             outcome.reply = event.message
+            _lift_refusal(link, outcome)
             await _note_acknowledgment(outcome, clock)
             return
         if kind == "task":
@@ -627,11 +715,21 @@ async def _send(
         elif kind == "artifact_update":
             task = _acknowledged(outcome, event.artifact_update)
             _merge_artifact(task, event.artifact_update)
+        _lift_refusal(link, outcome)
         await _note_acknowledgment(outcome, clock)
         if outcome.state in _STOP:
             return
     if not streaming and outcome.task is not None:
         await _poll(client, outcome, on_progress)
+
+
+def _lift_refusal(link: "AgentLink", outcome: SendOutcome) -> None:
+    """The message was accepted: lift a refusal that stood before it, once, when the
+    acknowledgment arrives (feature 006, FR-017). A refusal any call meets afterwards, the
+    end of this one included, stands."""
+    if outcome.acknowledged and not outcome.lifted:
+        outcome.lifted = True
+        link.accepted()
 
 
 def _acknowledged(
@@ -721,6 +819,9 @@ async def send_message(
     """
     outcome = SendOutcome()
     broke = False
+    # Whether the call's client presents the token: ``_send`` takes the link's client before
+    # anything is awaited, so it is the one this says of (feature 006, research R10).
+    presented = link.presents
     try:
         async with asyncio.timeout(link.call_timeout if limit is None else limit):
             await _send(link, message, on_progress, outcome, clock)
@@ -730,14 +831,24 @@ async def send_message(
             link.mark(False, f"it did not answer within {link.call_timeout:g} seconds")
             return outcome
     except Exception as exc:  # every failure becomes an outcome; none ends a run
-        error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
-        link.mark(False, error)
+        # An acknowledgment lifted any earlier refusal when it arrived (``_lift_refusal``),
+        # so a refusal of a later check of the task stands (FR-017).
+        request = "task status" if outcome.acknowledged else "message"
+        problem = link.failed_call(exc, request=request, presented=presented)
+        if problem is None:
+            error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
+            link.mark(False, error)
+        else:
+            # The service's own sentence, and nothing an agent or a library said (FR-016).
+            error = problem.message
+        outcome.refusal = problem if isinstance(problem, Refusal) else None
         if not outcome.acknowledged:
             outcome.error = error
             outcome.unreachable = unreachable(exc)
             return outcome
-        # Acknowledged, then the stream broke: the agent has the task, so it is kept as last
-        # seen and watched like a task still working at the limit (FR-017).
+        # Acknowledged, then the stream broke, or a check of the task was refused: the agent
+        # has the task, so it is kept as last seen and watched like a task still working at
+        # the limit (FR-017); the worker reads it once the link is no longer refused.
         broke = True
     outcome.malformed = malformed(outcome)
     if outcome.malformed is not None:
