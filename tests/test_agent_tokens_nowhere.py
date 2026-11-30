@@ -28,11 +28,14 @@ from langchain_core.messages import AIMessage
 
 from freyja_agent.delegates.a2a_agents import PROGRESS_LIMIT, kept_progress, state_name
 from freyja_agent.delegates.addresses import AGENT_WITHHELD, TOKENS
+from freyja_agent.delegates.agent_transport import CheckedTransport
 from tests.a2a_stub import StubAgent, make_stub
 from tests.conftest import A2aApp, holds_port
-from tests.fakes import FailingChatModel, FakeClock
-from tests.nowhere import KEY, MARK, Seen, kept, no_key, strings
+from tests.fakes import FailingChatModel, FakeClock, ScriptedChatModel
+from tests.nowhere import KEY, MARK, NEW_KEY, Seen, kept, no_key, strings
 from tests.telemetry_capture import Captured
+from tests.test_agent_refusals import Through
+from tests.test_agent_transport import Dialler, resolver
 
 HOST = "remote-agents.example"
 URL = f"https://{HOST}:9443"
@@ -293,3 +296,125 @@ def test_a_token_across_the_cut_of_a_progress_text_leaves_no_part_of_itself() ->
     # Without the token known, the cut keeps the part of it that falls before position 2,000.
     TOKENS.set((), group="agents")
     assert kept_progress(text) == text[:PROGRESS_LIMIT]
+
+
+# Request 3 (T050): the lines of a refusal and of an agent that cannot be used.
+
+REFUSING_URL = f"https://{HOST}:9444"
+UNDECLARED_URL = f"https://{HOST}:9445"
+VAULT_URL = f"https://{HOST}:9446"
+FAR_URL = f"https://{HOST}:9447"
+REFUSING_HOSTS = [f"{HOST}:{port}" for port in (9444, 9445, 9446, 9447)]
+
+
+def call(tool: str, call_id: str, **args: Any) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"id": call_id, "name": tool, "args": args}])
+
+
+def test_an_agent_s_token_is_in_no_refusal_and_no_line_about_an_agent_that_cannot_be_used(
+    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every agent holds ``KEY``. One accepts it, then asks for another token, so a message, a
+    cancel, and a check of its task are refused; one answers 401 to a card that asks for
+    nothing; one's card cannot be read without a credential; and one's host leads where
+    agents may not be. Each is listed, checked, and handed work, and everything given back,
+    kept, and logged is searched for the token."""
+    numbers = itertools.count(1)
+    refusing = make_stub("refusing", token=KEY, task_ids=lambda: f"task-{next(numbers)}")
+    undeclared = make_stub("undeclared", token=NEW_KEY, declare_token=False)
+    vault = make_stub("vault", token=NEW_KEY, card_token=True)
+    far = make_stub("far")
+    model = ScriptedChatModel(
+        script=[
+            call("handoff_to_refusing", "h1", message="hold: report"),
+            AIMessage(content="Held."),
+            call("cancel_refusing_task", "x1", task_id="task-1"),
+            AIMessage(content="Not canceled."),
+            call("handoff_to_refusing", "h2", message="Hello."),
+            call("handoff_to_undeclared", "h3", message="Hello."),
+            call("handoff_to_vault", "h4", message="Hello."),
+            call("handoff_to_far", "h5", message="Hello."),
+            AIMessage(content="None of them."),
+        ]
+    )
+    urls = {
+        "refusing": REFUSING_URL,
+        "undeclared": UNDECLARED_URL,
+        "vault": VAULT_URL,
+        "far": FAR_URL,
+    }
+    made = make_a2a_app(
+        model,
+        {name: {"url": url, "token": KEY, "read_only": True} for name, url in urls.items()},
+        stubs={"refusing": refusing, "undeclared": undeclared, "vault": vault, "far": far},
+        a2a_agent_hosts=REFUSING_HOSTS,
+        a2a_call_timeout_seconds=LIMIT,
+        a2a_poll_interval_seconds=INTERVAL,
+    )
+    forbidden, _ = resolver(["127.0.0.1"])
+    made.transports["far"] = Through(CheckedTransport(inner=Dialler(), resolve=forbidden))
+
+    written = Written()
+    logging.getLogger().addHandler(written)
+    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+        seen = Seen(client, sse_events)
+        held = seen.stream("/threads/r-1/runs", {"message": "Hold."}, debug="true")
+        assert held[-1] == ("end", {"status": "completed"})
+        # The agent now asks for another token than the one Freyja holds.
+        refusing.token = NEW_KEY
+        assert made.runtime.worker is not None
+        client.portal.call(made.runtime.worker.tick)
+        canceled = seen.stream("/threads/r-1/runs", {"message": "Cancel."}, debug="true")
+        handed = seen.stream("/threads/r-2/runs", {"message": "Hello."}, debug="true")
+        for thread in ("r-1", "r-2"):
+            seen.state(thread)
+        seen.call("GET", "/tools")
+        checks = [client.post(f"/agents/env.{name}/check") for name in urls]
+        agents = client.get("/agents").json()
+        in_threads = kept(made.runtime.agent.checkpointer)
+        refusing.release()
+    logging.getLogger().removeHandler(written)
+
+    # What was driven happened: each refusal and each reason.
+    assert tool_results(canceled, "cancel_refusing_task") == [
+        "Agent 'refusing' refused the credential Freyja presented. The task stays pending."
+    ]
+    results = {
+        name: tool_results(handed, f"handoff_to_{name}")
+        for name in ("refusing", "undeclared", "vault", "far")
+    }
+    assert results["refusing"] == ["Agent 'refusing' refused the credential Freyja presented."]
+    assert results["undeclared"] == [
+        "Agent 'undeclared' asks for a credential its card does not declare."
+    ]
+    assert results["vault"] == [
+        "Agent 'vault' cannot be used: The agent's card cannot be read without a credential."
+    ]
+    assert results["far"] == [
+        "Agent 'far' cannot be used: The agent's host leads to an address agents may not be at."
+    ]
+    lines = [record.getMessage() for record in caplog.records]
+    for start in (
+        "Agent refusing refused a request (task status): ",
+        "Agent refusing refused a request (cancel): ",
+        "Agent refusing refused a request (message): ",
+        "Agent undeclared refused a request (message): ",
+        "Agent vault cannot be used: ",
+        "Agent far cannot be used: ",
+    ):
+        assert any(line.startswith(start) for line in lines), start
+    assert [m.text for m in refusing.record.messages] == ["hold: report"]
+    assert undeclared.record.messages == [] and vault.record.messages == []
+
+    everything = {
+        "answers and streams": seen.texts,
+        "the checkpointer": in_threads,
+        "the log as it was written": written.lines,
+        "the log": logged_by_the_service(caplog),
+        "the Agents section": strings(agents, but="token_hint"),
+        "the checks": [checked.text for checked in checks],
+    }
+    for where, texts in everything.items():
+        assert texts, f"nothing was searched in {where}"
+        no_key(texts, KEY, MARK)
+        no_hint(texts)

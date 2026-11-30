@@ -191,7 +191,12 @@ export type CardProblem =
   | "auth_required"
   | "credential_missing"
   | "no_text"
-  | "no_interface";
+  | "no_interface"
+  // Feature 006: what a card read can find of an agent elsewhere.
+  | "card_needs_credential"
+  | "certificate"
+  | "host_forbidden"
+  | "name_unresolved";
 
 /** What a check found: the agent's card was read again, and nothing was sent to the agent. */
 export type AgentCheck = {

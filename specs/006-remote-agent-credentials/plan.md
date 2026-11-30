@@ -441,3 +441,67 @@ The quickstart's steps held, with the standing rules' ports in place of its own.
 Each fix's test was shown failing without the fix.
 
 Fix 1 changed one more existing test: `test_agent_cards.py` pinned the length cleaned before the cut at 4,100, and pins 2,000 and three times 4,096 now, with its time limit unchanged.
+
+### Request 3 (2026-11-30): refusals, and a reason for each failure
+
+**Names chosen:**
+- `agent_cards.py`:
+  - `RefusalCode` (`credential_refused`, `undeclared_credential`) beside `CardCode`, which gains `card_needs_credential`, `certificate`, `host_forbidden`, and `name_unresolved`; `ProblemCode` is either.
+  - `Refusal`, a refused call's code and sentence, beside `CardProblem`.
+  - `failure_code(exc, *, card=False, presented=False)`, which walks causes and contexts (`_chain`); `call_problem(exc, *, presented)` turns its code into the problem a link records.
+- `a2a_agents.py`:
+  - `AgentLink.problem`, `AgentLink.refused` (a property over the refusal the link keeps), `AgentLink.presents` (whether its client presents the token).
+  - `AgentLink.failed_call(exc, *, request, presented=None)`, which classifies a call's failure, records it, and logs a refusal; `AgentLink.accepted()`.
+  - `mark(..., problem=)`; `SendOutcome.refusal`; `_lift_refusal`, which lifts a refusal when an acknowledgment arrives.
+- `a2a_tools.py`: `refused_text`, and `_unreached`, the cancel's failures.
+- `delegation_worker.py`: `_check` returns whether it asked the agent; `_unchecked(..., marked=)`.
+- The stand-in's `declare_token=False`: a token required that the card does not declare.
+
+**Built differently from the plan or the tasks:**
+1. **A refusal is a class of its own.** `Refusal` stands beside `CardProblem` instead of widening its code, so `AgentCheck.reason` and `agent_unusable`'s reason keep to the codes a card read can find, and pyright holds the two apart.
+2. **The undeclared credential's error result.** The contract words only the refused token's: "Agent '<name>' refused the credential Freyja presented." An agent that refuses for a credential its card does not declare gives "Agent '<name>' asks for a credential its card does not declare." Either takes "The task stays pending." for a task that exists and is pending.
+3. **T055 needed no new code in the registry.**
+   - The start warning already words each reason by its sentence, so it covers the four new ones.
+   - When a reason is found later, the hand-off, the worker, and the check route each say so, as before. A refused request is logged by the link, naming the agent, the request (`message`, `task status`, `cancel`), and the sentence.
+   - The registry's warning function only says so in its docstring.
+4. **A refusal stands across a success.**
+   - Neither a check nor any other request that succeeds lifts a refusal: a cancel the agent accepts, or a task's status it gives. The agent is listed with the refusal until one of FR-017's three events, as the worker keeps to it.
+   - A check still answers `usable: true` when the card can be used, since a check does not say whether the token is accepted (FR-025).
+   - The test author found this first. The review found the same through another success (finding 2).
+5. **A hand-off whose task check is refused** after the acknowledgment is an error result, "… refused the credential Freyja presented. The task stays pending.", and its task is kept as pending (review, finding 3).
+6. **The worker reads one task at a time until a request was made**, then the others together, so a round meets one refusal (review, finding 5). A round whose first read meets no answer can take two call limits instead of one.
+7. **The list's reasons.** `Agent.reason` is a sentence, not a code, so the two refusal codes are added to the list in a comment of `schemas.py` and in the contract's description of `reason`.
+8. **`CONTRACT` in `tests/test_agents_address_nowhere.py` is unchanged.** No refusal code was added: the four card reasons are values of `agent_unusable`'s `reason`. The address proof gained a part for the six reasons instead, and its check part drives `card_needs_credential`.
+9. **With the feature off.** FR-017 holds for every agent, a local one included. An agent with no token whose card asks for nothing and that answers a call 401 or 403 now gives `undeclared_credential`, and the worker reads none of its tasks until a message to it is accepted. On `main` it gave "answered with an error: HTTP Error 401 …" and its tasks were read every round. The review raised this (finding 7) against FR-028, which does not list it; it is left as FR-017 has it. FR-028's exceptions cover the rest: a card answered 401 or 403 (`card_needs_credential`), and a certificate refused by the machine's trust store (`certificate`).
+10. **Existing tests changed:**
+    - `test_agent_cards.py`: 401 and 403 left the `no_card` cases; `SENTENCES` holds 16.
+    - `test_agents_check.py`: the failing check runs over the card-read codes apart from the three of a connection, which an in-process stand-in cannot give, and gained `card_needs_credential`.
+    - `test_agents_address_nowhere.py`: the check part runs over the same codes. Its counts moved from 15 to 16 results, and from twice 12 to twice 13 "Agent checked" lines.
+11. **Who wrote what.** An agent of this session wrote T049's and T050's tests, on files of its own: `tests/test_agent_refusals.py` and the two proofs' new parts. It raised two points: item 4, and an answer's result, which had no "The task stays pending." Both were fixed with a test shown failing first.
+12. **T048's chains** are built with the SDK's own `handle_http_exceptions` and httpx's own mapping of what its connection pool raised, over a pool a test gives `_pool` (the attribute R3 pins).
+
+**Review of the diff (T059)**, by a reader that had not written it, given the files and the task's three questions. It found no way to send a refused request again. It found three medium and six low problems:
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | `send_message` lifted the refusal when a call ended, if its message had been acknowledged at any time. A refusal the worker met while an earlier-acknowledged stream was still open was lifted when that stream ended, and the next round presented the refused token. | The acknowledgment lifts a refusal when it arrives (`_lift_refusal`); the end of a call lifts nothing. `test_a_refusal_met_after_a_message_was_accepted_stands_when_its_call_ends` |
+| 2 | Medium | A request that succeeded, a cancel or a task's status, listed a refused agent as reachable, while the worker still read none of its tasks. | The link keeps the refusal, and a success leaves it listed until FR-017 lifts it. `test_a_request_that_succeeds_does_not_list_a_refused_agent_as_reachable`, and the check's case |
+| 3 | Medium | A hand-off whose task check was refused after the acknowledgment returned the pending text, a success saying Freyja would report back. | An error result, "… The task stays pending."; the task stays pending. `test_the_hand_off_s_polling_stops_at_a_refusal_and_leaves_the_task_pending` |
+| 4 | Low | A cancel's and the worker's refusal was classified by the link's client after the call, which a reading meanwhile could have replaced, so `credential_refused` could read as `undeclared_credential`. | Whether the token went is taken before the call, as `send_message` did. `test_a_refused_cancel_is_classified_by_the_client_it_went_with` |
+| 5 | Low | The worker read the first task alone, but a first task that needed no request let the others be read at once, each meeting the refusal. | Tasks are read one at a time until a request was made. `test_a_round_reads_one_task_until_a_request_was_made` |
+| 6 | Low | An answer to a task given up or ended said the task stays pending. | Only for a pending task. `test_a_refused_answer_says_the_task_stays_pending_only_while_it_is` |
+| 7 | Low | With the feature off, a local agent with no token that answers 401 or 403 is now refused, which FR-028 does not list. | Not changed: FR-017 asks for it (item 9). |
+| 8 | Low | `docs/agents.md` gave "The task stays pending." for a cancel only, and missed the refused check of item 5. | Corrected. |
+| 9 | Low | A new `# noqa: B904` in `test_agent_cards.py`, against the standing rule. | The error's context is set without a suppression. |
+
+Each fix's test was shown failing without the fix.
+
+**Checked by hand (T060)** on `freyja_check_006`, port 8030, from an environment file of its own, with the stand-in agent on 9988 at this machine's network address asking for `sk-recognizable-key-0001`, and the stand-in model on 9987 as the active profile:
+- With `sk-recognizable-other-0002` for `stub`, `handoff stub hi` paused, was approved, and gave "Agent 'stub' refused the credential Freyja presented."; the run completed.
+- The stand-in received one message request, with the header.
+- `GET /agents` gave `stub` as `unreachable` with "The agent refused the credential Freyja presented.", and `GET /tools` gave the same `error`.
+- The service logged the refusal naming `stub`, the request, and the sentence.
+- Restarted with the right token and a call limit of 3 seconds, `handoff stub slow 600` left a task pending. Then the stand-in was restarted asking for the other token. The worker made one refused `tasks/get`, and none over the next 35 seconds of 2-second rounds. The task stayed pending, and the agent was listed with the refusal.
+- Neither log held either token, nor the host's address.
+- The quickstart's step held as written. An environment file read by `uv run --env-file` needs its JSON values quoted, which the quickstart, setting them in the shell, does not.
+- The walk was made before the review's fixes. None of them changes what it went through, a streaming agent's refused message and a worker's refused read; the suite covers each fix.

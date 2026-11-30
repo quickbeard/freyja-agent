@@ -476,14 +476,14 @@ A card that asks for any credential is still refused as today: no token exists y
 
 ### Tests for User Story 2
 
-- [ ] T048 [P] [US2] Extend `tests/test_agent_cards.py` for `failure_code(exc)` (R10). Build each cause chain the way a2a-sdk 1.3.0 and httpx 0.28.1 raise it:
+- [X] T048 [P] [US2] Extend `tests/test_agent_cards.py` for `failure_code(exc)` (R10). Build each cause chain the way a2a-sdk 1.3.0 and httpx 0.28.1 raise it:
   - `A2AClientError` from an `HTTPStatusError` 401 or 403 gives `credential_refused` when a token was sent, and `undeclared_credential` when the card asks for none;
   - the card's GET answered 401 or 403 gives `card_needs_credential`;
   - `httpx.ConnectError` from `httpcore.ConnectError` from `ssl.SSLCertVerificationError` gives `certificate`;
   - from `ForbiddenDestination` it gives `host_forbidden`;
   - from `socket.gaierror` it gives `name_unresolved`;
   - any other gives None, so the 005 handling applies.
-- [ ] T049 [P] [US2] Write `tests/test_agent_refusals.py` (FR-016, FR-017, SC-009, SC-012). Use a stand-in that asks for `KEY` and an agent given `NEW_KEY`.
+- [X] T049 [P] [US2] Write `tests/test_agent_refusals.py` (FR-016, FR-017, SC-009, SC-012). Use a stand-in that asks for `KEY` and an agent given `NEW_KEY`.
   - **Hand-off**:
     - it gives an error result naming the agent with the sentence of contracts/agents-api.md;
     - the run goes on;
@@ -501,7 +501,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - **An agent that asks for a token, with none configured**: no request but the card's, and its tasks stay pending.
   - **Each reason of contracts/agents-api.md is reached once**: `card_needs_credential`, `certificate` (with T006's listeners), `host_forbidden`, `name_unresolved`. Each sentence holds no token, address, host, or library text.
   - **The catalog's `error`** is the same sentence.
-- [ ] T050 [P] [US2] Extend `tests/test_agent_refusals.py` for the log lines (FR-027):
+- [X] T050 [P] [US2] Extend `tests/test_agent_refusals.py` for the log lines (FR-027):
   - each refusal is logged naming the agent;
   - an agent unusable for each reason is warned about at start and when found;
   - none of these lines holds a token or the host;
@@ -509,34 +509,34 @@ A card that asks for any credential is still refused as today: no token exists y
 
 ### Implementation for User Story 2
 
-- [ ] T051 [US2] Add `failure_code(exc)` and the codes and sentences of contracts/agents-api.md to `src/freyja_agent/delegates/agent_cards.py`.
+- [X] T051 [US2] Add `failure_code(exc)` and the codes and sentences of contracts/agents-api.md to `src/freyja_agent/delegates/agent_cards.py`.
   - The codes are `credential_refused`, `undeclared_credential`, `card_needs_credential`, `certificate`, `host_forbidden`, and `name_unresolved`.
   - Use them in `read_card`'s failure mapping, in place of `no_answer` and `no_card` where they apply.
-- [ ] T052 [US2] In `src/freyja_agent/delegates/a2a_agents.py`:
+- [X] T052 [US2] In `src/freyja_agent/delegates/a2a_agents.py`:
   - `AgentLink` gains `problem` (a code and its sentence) and `refused`;
   - `mark` takes a problem;
   - `send_message` and `_poll` classify a failure with `failure_code`. A refusal sets `refused` and the problem and is not retried. `_poll` stops and leaves the task pending;
   - an accepted message clears `refused`.
-- [ ] T053 [US2] In `src/freyja_agent/delegates/a2a_tools.py`:
+- [X] T053 [US2] In `src/freyja_agent/delegates/a2a_tools.py`:
   - `_record` and `_cancel` give the error results of contracts/agents-api.md for a refusal;
   - a cancel's 401 or 403 is a refusal, not "could not be reached";
   - nothing is sent again.
-- [ ] T054 [US2] In `src/freyja_agent/delegates/delegation_worker.py`:
+- [X] T054 [US2] In `src/freyja_agent/delegates/delegation_worker.py`:
   - `_check_all` reads no task of a refused link;
   - `_check` classifies its failure and marks the link refused on a refusal;
   - tasks still reach their maximum age (FR-017).
-- [ ] T055 [US2] In `src/freyja_agent/delegates/agent_registry.py`, log the FR-027 warnings for each reason, once per agent and reason as today.
-- [ ] T056 [US2] Add `card_needs_credential`, `certificate`, `host_forbidden`, and `name_unresolved` to `AgentCheck.reason` and `agent_unusable`, and `credential_refused` and `undeclared_credential` to the list's reasons, in `src/freyja_agent/api/schemas.py`. `credential_unreadable` and `credential_is_callers` come with T070. Have the list's `reason` and the catalog's `error` use the problem's sentence.
+- [X] T055 [US2] In `src/freyja_agent/delegates/agent_registry.py`, log the FR-027 warnings for each reason, once per agent and reason as today.
+- [X] T056 [US2] Add `card_needs_credential`, `certificate`, `host_forbidden`, and `name_unresolved` to `AgentCheck.reason` and `agent_unusable`, and `credential_refused` and `undeclared_credential` to the list's reasons, in `src/freyja_agent/api/schemas.py`. `credential_unreadable` and `credential_is_callers` come with T070. Have the list's `reason` and the catalog's `error` use the problem's sentence.
   - Write the additions into `specs/005-web-delegate-agents/contracts/openapi.yaml`, marked "Added by feature 006".
   - Update `CONTRACT` in `tests/test_agents_address_nowhere.py`.
   - Update `web/lib/agents.ts`'s reasons.
-- [ ] T057 [US2] Document the reasons, and what to do for each, in `docs/agents.md`.
-- [ ] T058 [US2] Run the whole suite and `pnpm test`.
-- [ ] T059 [US2] Have an independent reviewer read the diff as the standing rules give it. Ask:
+- [X] T057 [US2] Document the reasons, and what to do for each, in `docs/agents.md`.
+- [X] T058 [US2] Run the whole suite and `pnpm test`.
+- [X] T059 [US2] Have an independent reviewer read the diff as the standing rules give it. Ask:
   - whether a refused request can be sent again;
   - whether the worker can present a refused token on the same instance before one of FR-017's three events;
   - whether a reason can hold text from an agent or a library.
-- [ ] T060 [US2] Walk quickstart.md section 2 step 1 by hand on a check instance by the standing rules, correct it where it differs, and record in plan.md the names chosen and anything built differently.
+- [X] T060 [US2] Walk quickstart.md section 2 step 1 by hand on a check instance by the standing rules, correct it where it differs, and record in plan.md the names chosen and anything built differently.
 
 **Checkpoint**: request 3. A refused token loses no message, is not presented again by the instance that met the refusal, and is reported in the service's own words.
 

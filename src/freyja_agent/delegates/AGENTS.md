@@ -14,7 +14,9 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
   `connect` reads the agent's card and builds the client, so nothing is sent over a link that
   holds no usable card. It pins every request to the configured address, sends messages and
   reads and cancels tasks under the call time limit, records each agent's status, and removes
-  every known address from everything it emits (`describe`). A reply that names a task
+  every known address from everything it emits (`describe`). A call's failure with a fixed
+  reason is recorded through `failed_call`: a refusal marks the link `refused` and is logged
+  naming the agent, and a message accepted clears it (`accepted`). A reply that names a task
   with an empty id or conversation id, or gives an id that is too long or holds a control
   character or a line break, is malformed (`malformed`), and nothing of it is kept, since
   an id is written into what the model reads line by line.
@@ -26,7 +28,9 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
   in the service's own
   sentence why a card cannot be used (`read_card`, `CardError`, the `CardProblem`
   codes), says what a card asks of a caller, no credential, a bearer token, or another kind
-  (`card_credential`, feature 006), and cuts and cleans what a card says of its agent into the details that are kept
+  (`card_credential`, feature 006), finds the fixed reason in a failure's chain of causes and
+  contexts, a request refused 401 or 403, a certificate, a forbidden destination, or a name
+  that does not resolve (`failure_code`, `call_problem`, and `Refusal` for a refused call), and cuts and cleans what a card says of its agent into the details that are kept
   and shown (`card_details`, `cleaned`).
 
 - `agent_tokens.py` is an agent's token (feature 006): its rule (`TOKEN`, from the settings module),
@@ -76,7 +80,8 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
   stays with the agent it was given to.
 
 - `delegation_worker.py` is the `DelegationWorker`: each poll it
-  takes a context, claims pending tasks, checks or gives them up, and starts a delivery for
+  takes a context, claims pending tasks, checks or gives them up (none of a link that is
+  `refused`, whose tasks still reach their maximum age), and starts a delivery for
   each ready outcome: a background run of `run_stream`, retried when it fails. The loop never waits for a delivery;
   `tick()` does, for the tests. While no usable model is active it starts no delivery, and what
   is ready waits.

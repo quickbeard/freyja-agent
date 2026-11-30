@@ -264,7 +264,9 @@ class Agent(BaseModel):
     state: Literal["reachable", "unreachable", "not_tried", "not_in_use"]
     # None while ``not_tried`` or ``not_in_use``.
     checked_at: datetime | None
-    # Why the agent is unreachable or not in use. Holds no address.
+    # Why the agent is unreachable or not in use. Holds no address. Feature 006: a fixed
+    # reason's sentence, among them a card read's (``AgentCheck.reason``) and a refusal of a
+    # request, ``credential_refused`` and ``undeclared_credential`` (FR-016, FR-017).
     reason: Annotated[str | None, Field(max_length=500)]
     # None for an environment agent whose card this instance has not read.
     card: AgentCard | None
@@ -404,6 +406,11 @@ class AgentCheck(BaseModel):
             "credential_missing",
             "no_text",
             "no_interface",
+            # Added by feature 006 (FR-016): what a card read can find of a remote agent.
+            "card_needs_credential",
+            "certificate",
+            "host_forbidden",
+            "name_unresolved",
         ]
         | None
     )

@@ -329,7 +329,13 @@ components:
         reason:
           type: [string, "null"]
           maxLength: 500
-          description: Why the agent is unreachable or not in use. Holds no address.
+          description: >
+            Why the agent is unreachable or not in use. Holds no address. Added by feature
+            006: the sentence of a fixed reason, those of `AgentCheck.reason` and two a
+            request can meet, "The agent refused the credential Freyja presented."
+            (`credential_refused`) and "The agent asks for a credential its card does not
+            declare." (`undeclared_credential`). None holds a token, an address, a host, or
+            text of an agent or a library.
         card:
           oneOf: [{ $ref: "#/components/schemas/AgentCard" }, { type: "null" }]
           description: Null for an environment agent whose card this instance has not read.
@@ -407,11 +413,15 @@ components:
         usable: { type: boolean }
         reason:
           type: [string, "null"]
-          enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, null]
+          enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, card_needs_credential, certificate, host_forbidden, name_unresolved, null]
           description: >
             Added by feature 006: `credential_missing`, a card that asks for a bearer token
             while none is configured. `auth_required` now means a card that asks for a kind of
-            credential Freyja does not have.
+            credential Freyja does not have. `card_needs_credential`, the card's own request
+            answered 401 or 403; `certificate`, the agent's certificate was not accepted;
+            `host_forbidden`, the agent's host leads to a loopback, unspecified, or
+            link-local address; `name_unresolved`, the agent's host name could not be
+            resolved.
         message: { type: [string, "null"], description: The service's own sentence for `reason`. }
         checked_at: { type: string, format: date-time }
         recorded:
@@ -435,8 +445,11 @@ components:
             code: { type: string, const: agent_unusable }
             reason:
               type: string
-              enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface]
-              description: Added by feature 006, `credential_missing`; see `AgentCheck.reason`.
+              enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, card_needs_credential, certificate, host_forbidden, name_unresolved]
+              description: >
+                Added by feature 006, `credential_missing`, `card_needs_credential`,
+                `certificate`, `host_forbidden`, and `name_unresolved`; see
+                `AgentCheck.reason`.
             message: { type: string }
     ValidationErrors:
       type: object

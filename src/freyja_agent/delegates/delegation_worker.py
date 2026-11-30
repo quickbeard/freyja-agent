@@ -62,7 +62,7 @@ from freyja_agent.delegates.a2a_agents import (
 )
 from freyja_agent.delegates.a2a_tools import a2a_result_text, record_outcome
 from freyja_agent.delegates.addresses import scrub_about_agents
-from freyja_agent.delegates.agent_cards import SENTENCES, CardError
+from freyja_agent.delegates.agent_cards import SENTENCES, CardError, CardProblem
 from freyja_agent.runtime.agent_tasks import (
     GIVEN_UP_AGED,
     GIVEN_UP_MOVED,
@@ -183,7 +183,13 @@ class DelegationWorker:
         A link that is not connected is asked for its card once in the round. When that
         fails, none of its tasks is checked this round and they stay pending; one line says
         so for the agent, not one per task (005 FR-026, research R6).
+
+        Feature 006: a link the agent refused a request on is not read at all, so its token
+        is not presented again every round. Its tasks stay pending, and are still given up
+        at the maximum age, until a message to it is accepted or a new link is made (FR-017).
         """
+        if link.refused:
+            return
         if not link.connected:
             try:
                 await link.connect(limit=link.call_timeout)
@@ -202,7 +208,15 @@ class DelegationWorker:
                     len(tasks),
                 )
                 return
-        await asyncio.gather(*(self._check(task, link) for task in tasks))
+        # Tasks are read one at a time until a request was made, and the others together
+        # only when the agent did not refuse it, so a round presents a refused token once
+        # (feature 006, FR-017).
+        waiting = list(tasks)
+        while waiting and not link.refused:
+            if await self._check(waiting.pop(0), link):
+                break
+        if waiting and not link.refused:
+            await asyncio.gather(*(self._check(task, link) for task in waiting))
 
     async def start_deliveries(self) -> None:
         """Start a delivery for each thread with an outcome waiting or a retry due (R10).
@@ -275,11 +289,11 @@ class DelegationWorker:
                 ),
             )
 
-    async def _check(self, task: AgentTaskRecord, link: AgentLink | None = None) -> None:
+    async def _check(self, task: AgentTaskRecord, link: AgentLink | None = None) -> bool:
         """Ask the agent about one pending task and record what changed (FR-019).
 
         ``link`` is the link of the round's context; given none, the one in use under the
-        task's agent's name now.
+        task's agent's name now. Returns whether the agent was asked.
         """
         if link is None:
             link = next(found for found in self.runtime.agents if found.name == task.agent)
@@ -288,8 +302,15 @@ class DelegationWorker:
         # with its agent moved or removed, is not asked about (005 FR-025, SC-004).
         current = await store.get_task(task.agent, task.task_id)
         if current is None or current.state not in PENDING_STATES:
-            return
+            return False
+        if link.refused:
+            # Refused meanwhile, by another of this round's reads or by a run's call: the
+            # token is not presented again before FR-017 lets it (feature 006).
+            return False
         progress: str | None = None
+        # Whether the client the read goes with presents the token, taken before the call
+        # (research R10).
+        presented = link.presents
         try:
             found = await link.get_task(task.task_id)
         except TaskNotFoundError:
@@ -297,10 +318,16 @@ class DelegationWorker:
             state, text = "failed", NOT_FOUND
         except (TimeoutError, A2AClientTimeoutError):
             self._unchecked(link, task, f"it did not answer within {link.call_timeout:g} seconds")
-            return
+            return True
         except Exception as exc:  # unreachable or a protocol error: checked again next tick
-            self._unchecked(link, task, link.foreign(str(exc)) or type(exc).__name__)
-            return
+            # Feature 006: a refusal marks the link refused, logged by the link, and no later
+            # round reads its tasks; another fixed reason is said in the service's words.
+            problem = link.failed_call(exc, request="task status", presented=presented)
+            if problem is None:
+                self._unchecked(link, task, link.foreign(str(exc)) or type(exc).__name__)
+            elif isinstance(problem, CardProblem):
+                self._unchecked(link, task, problem.message, marked=True)
+            return True
         else:
             link.mark(True)
             state, text = state_name(found.status.state), a2a_result_text(found)
@@ -311,7 +338,7 @@ class DelegationWorker:
             # to. Nothing is written, so the record keeps the time its question arrived, which
             # names the question's outcome in the thread (``outcome_id``). Only an ending the
             # agent decided on its own is news here.
-            return
+            return True
         if state == "working":
             now = await store.now()
             # A text the row does not hold yet is kept, with the time it was first learned,
@@ -325,12 +352,13 @@ class DelegationWorker:
             await store.update_task(
                 task.agent, task.task_id, when_state=("working",), last_checked_at=now, **learned
             )
-            return
+            return True
         # Recorded only while the task is still pending here: one Freyja canceled meanwhile
         # keeps its state, and its late outcome is ignored (FR-022). So does one that was
         # given up while this check was under way, with its agent moved or removed: its
         # thread is told once, that it was given up (005 FR-024).
         await record_outcome(store, task, state, text, ready=True, over=PENDING_STATES)
+        return True
 
     @staticmethod
     def _describe(text: str) -> str:
@@ -338,9 +366,17 @@ class DelegationWorker:
         return scrub_about_agents(text)[:ERROR_TEXT_LIMIT]
 
     @staticmethod
-    def _unchecked(link: AgentLink, task: AgentTaskRecord, why: str) -> None:
-        """A status check that failed: the agent is marked unavailable, and the task stays."""
-        link.mark(False, why)
+    def _unchecked(
+        link: AgentLink,
+        task: AgentTaskRecord,
+        why: str,
+        *,
+        marked: bool = False,
+    ) -> None:
+        """A status check that failed: the agent is marked unavailable, and the task stays.
+        ``marked`` says the link recorded the failure already, with its fixed reason."""
+        if not marked:
+            link.mark(False, why)
         logger.warning(
             "%s",
             link.describe(

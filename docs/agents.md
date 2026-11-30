@@ -124,6 +124,44 @@ FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443", "token
   startup, naming the agent and never the token.
 - **Without encryption.** A token for an `http` address on another machine can be read by
   anyone on the network path. The service starts, and logs a warning naming the agent.
+- **When the agent refuses it.** A hand-off, an answer, or a cancel the agent answers with
+  401 or 403 becomes an error result, "Agent '<name>' refused the credential Freyja
+  presented."; the run goes on, and the request is not sent again. When the task exists and
+  is pending, for an answer, a cancel, or a hand-off whose task the agent accepted before
+  refusing a check of it, the result adds "The task stays pending." The agent is listed as
+  unreachable with that reason, also after a check or another request succeeds, and the
+  refusal is logged naming the agent. From then on the service stops checking that agent's pending
+  tasks by itself, so the refused token is not presented every round: they stay pending,
+  and are still given up at `FREYJA_A2A_TASK_MAX_AGE_SECONDS`. Checking resumes once a
+  message a run sends to the agent is accepted, the agent's token is changed, or the service
+  starts again. The same holds for an agent whose card asks for no credential and that
+  answers 401 or 403 all the same, with its own reason. A refusal is known to the instance
+  that met it: another instance of the deployment presents the token once before it stops
+  too.
+
+## Why an agent cannot be used
+
+Each reason is a sentence the service words itself, holding no token, address, or host, and
+nothing an agent or a library said. It is `reason` in `GET /agents`, `error` in `GET /tools`,
+and, for a reason a card read finds, `reason` and `message` of a check and of 409
+`agent_unusable`.
+
+| Reason | Sentence | What to do |
+|---|---|---|
+| `credential_missing` | The agent asks for a bearer token, and none is configured for it. | Give the agent its token. |
+| `auth_required` | The agent asks for a kind of credential Freyja does not have. | Have the agent accept a bearer token, or no credential. |
+| `card_needs_credential` | The agent's card cannot be read without a credential. | Have the agent serve its card without one: the card is always read without the token. |
+| `credential_refused` | The agent refused the credential Freyja presented. | Check the token with the agent's owners and give the agent the right one. |
+| `undeclared_credential` | The agent asks for a credential its card does not declare. | Have the agent's card ask for the bearer token it requires. |
+| `certificate` | The agent's certificate was not accepted. | Give the agent a certificate for its host from an authority this machine trusts, or install that authority on the machine. |
+| `host_forbidden` | The agent's host leads to an address agents may not be at. | Point the host's name at the agent's own address; it may not lead to a loopback, unspecified, or link-local address. |
+| `name_unresolved` | The agent's host name could not be resolved. | Check the name, and the name service this machine uses. |
+| `host_not_allowed` | The agent's host is not one this deployment names for agents. | List its host and port in `FREYJA_A2A_AGENT_HOSTS`, or remove the agent. |
+
+The other reasons of a card, from no answer to no JSON-RPC interface, are those of
+[Add an agent while the service runs](#add-an-agent-while-the-service-runs). An agent that
+cannot be used is warned about at startup and when the service finds it out, naming the
+agent and the reason, and nothing more.
 
 ## Hand-offs, answers, and cancels
 
@@ -175,7 +213,7 @@ A name is in the form the environment's agents use, and an address is `http` or 
 - 422 and the field's error when a value breaks a rule, never repeating the value;
 - 409 `name_taken` when another agent or a tool server has the name, or when another tool has the name of one of the agent's two tools, and `address_taken` when another agent is at the address, however this machine is written, also an agent named in the environment whose address carries a user name, a query, or a fragment;
 - 409 `agent_limit` when twenty agents are saved, and `check_busy` while four card reads are under way on the instance;
-- 409 `agent_unusable` when the card cannot be used, with `reason` and the service's own sentence: nothing answered, no answer in time, no card, a card that cannot be read, a redirect, a card larger than one megabyte, a card that asks for a bearer token while none is configured (`credential_missing`) or for a kind of credential Freyja does not have (`auth_required`), or one that accepts no text, or offers no JSON-RPC interface;
+- 409 `agent_unusable` when the card cannot be used, with `reason` and the service's own sentence: nothing answered, no answer in time, no card, a card that cannot be read, a redirect, a card larger than one megabyte, a card that asks for a bearer token while none is configured (`credential_missing`) or for a kind of credential Freyja does not have (`auth_required`), or one that accepts no text, or offers no JSON-RPC interface; and for an agent elsewhere, a card that cannot be read without a credential (`card_needs_credential`), a certificate that was not accepted (`certificate`), a host that leads where agents may not be (`host_forbidden`), or a host name that could not be resolved (`name_unresolved`), each described in [Why an agent cannot be used](#why-an-agent-cannot-be-used);
 - 403 `other_origin` when a browser marks the request as made by a page of another origin.
 
 Every route of the Agents section answers 500 `internal` when the saved agents cannot be read or the change cannot be written; nothing is then changed, and the reason names no address.
@@ -260,7 +298,7 @@ curl -s -X POST localhost:8000/agents/env.hello/check        # an agent named in
 curl -s -X POST localhost:8000/agents/<id>/check             # a saved agent, by its id from GET /agents
 ```
 
-A check reads the agent's card again, within `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS` and at most twenty seconds, and sends the agent nothing else. The answer says whether the agent can be used (`usable`), and when it cannot, which check failed (`reason`) and the service's own sentence for it (`message`), the same nine as for an add. It changes no address, no approval choice, no thread, and no task.
+A check reads the agent's card again, within `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS` and at most twenty seconds, and sends the agent nothing else. The answer says whether the agent can be used (`usable`), and when it cannot, which check failed (`reason`) and the service's own sentence for it (`message`), the same as for an add. It changes no address, no approval choice, no thread, and no task.
 
 - An agent that can be used is listed as reachable from then on, and a hand-off reaches it.
 - An agent that cannot be used is listed as not reachable with the reason. It keeps both of its tools, and a hand-off to it becomes an error result with that reason until a later read of its card succeeds, at the next check or the next hand-off.

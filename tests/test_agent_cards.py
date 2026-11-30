@@ -1,11 +1,17 @@
 """Reading an agent's card, and what is kept of it (feature 005, FR-002, FR-007, FR-016;
 research R5). Stand-in agents are reached in the test process."""
 
+import socket
+import ssl
 import time
 from collections.abc import AsyncIterator, Callable
+from typing import Any, cast
 
+import httpcore
 import httpx
 import pytest
+from a2a.client.errors import A2AClientError
+from a2a.client.transports.http_helpers import handle_http_exceptions
 from a2a.types import AgentCard
 
 from freyja_agent.delegates.addresses import ADDRESS, AddressScrubber
@@ -15,11 +21,15 @@ from freyja_agent.delegates.agent_cards import (
     CardCode,
     CardError,
     CardProblem,
+    ProblemCode,
+    Refusal,
     SkillSummary,
     card_details,
     cleaned,
+    failure_code,
     read_card,
 )
+from freyja_agent.delegates.agent_transport import ForbiddenDestination
 from tests.a2a_stub import ELSEWHERE, StubAgent, make_stub, stub_card
 from tests.asgi_stream import StreamingASGITransport
 
@@ -95,7 +105,8 @@ async def test_an_agent_that_never_answers_ends_at_the_limit() -> None:
     assert problem == CardProblem("timeout", "The agent did not answer within 0.3 seconds.")
 
 
-@pytest.mark.parametrize("status", [404, 401, 403, 500, 204])
+# Feature 006: 401 and 403 are a card that asks for a credential (``card_needs_credential``).
+@pytest.mark.parametrize("status", [404, 500, 204])
 async def test_an_answer_that_is_no_card_is_no_card(status: int) -> None:
     problem, _ = await problem_of(make_stub("stub", card_body=b"", card_status=status))
     assert problem == CardProblem(
@@ -252,10 +263,11 @@ async def test_whatever_the_read_meets_is_one_of_the_nine(error: Exception, code
 
 
 def test_no_sentence_holds_an_address_or_anything_an_agent_said() -> None:
-    # Nine since feature 005, and feature 006's `credential_missing`.
-    assert len(SENTENCES) == 10
+    # Nine since feature 005, and feature 006's `credential_missing` and the six of its
+    # request 3 (research R10).
+    assert len(SENTENCES) == 16
     for code in SENTENCES:
-        message = CardProblem.of(code, seconds=20).message
+        message = SENTENCES[code].format(seconds=20)
         assert message.endswith(".")
         for part in ("http", "127.0.0.1", "localhost", "9998", "{", "}"):
             assert part not in message
@@ -441,3 +453,198 @@ def test_cleaning_again_reaches_every_text_and_keeps_each_within_the_limit() -> 
     assert again.description == (filler + ADDRESS)[:2000]
     assert again.cut is True
     assert short not in again.to_dict().__repr__()
+
+
+# Feature 006, request 3 (T048): the fixed reason a failure has (research R10). Each chain is
+# built the way a2a-sdk 1.3.0 and httpx 0.28.1 raise it: the SDK's own handling of an HTTP
+# error, and httpx's own mapping of what its connection pool raised.
+
+
+def refused_by_status(status: int) -> A2AClientError:
+    """What the SDK's client raises for a JSON-RPC request answered with ``status``."""
+    request = httpx.Request("POST", f"{URL}/a2a")
+    response = httpx.Response(status, request=request, text="refused, at http://10.9.8.7:443")
+    try:
+        with handle_http_exceptions():
+            response.raise_for_status()
+    except A2AClientError as error:
+        return error
+    raise AssertionError("the SDK raised nothing")
+
+
+class _RaisingPool:
+    """A connection pool that fails the way httpcore's does while connecting."""
+
+    def __init__(self, fail: Callable[[], None]) -> None:
+        self.fail = fail
+
+    async def handle_async_request(self, request: object) -> object:
+        del request
+        self.fail()
+        raise AssertionError("the pool raised nothing")
+
+    async def __aenter__(self) -> "_RaisingPool":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+
+def mapped_by_httpx(fail: Callable[[], None]) -> httpx.AsyncHTTPTransport:
+    """httpx's own transport over a pool that raises ``fail``'s error, so the error reaches
+    the client through httpx's mapping. ``_pool`` is the attribute ``CheckedTransport`` sets
+    too (research R3, pinned by T005)."""
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool = cast(Any, _RaisingPool(fail))  # pyright: ignore[reportPrivateUsage] - httpx's pool, as R3 pins it
+    return transport
+
+
+def certificate_refused() -> None:
+    # httpcore turns the TLS error into its own within the ``except`` block, so the
+    # verification error is its context.
+    try:
+        raise ssl.SSLCertVerificationError(1, "certificate verify failed: unable to get issuer")
+    except ssl.SSLError as exc:
+        raise httpcore.ConnectError(str(exc)) from exc
+
+
+def name_not_resolved() -> None:
+    # As httpcore's own backend raises it: the resolver's error is the context only.
+    resolver = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    error = httpcore.ConnectError(str(resolver))
+    error.__context__ = resolver
+    raise error
+
+
+def forbidden() -> None:
+    raise ForbiddenDestination
+
+
+async def failure_of(transport: httpx.AsyncBaseTransport) -> BaseException:
+    async with client_of(transport) as http:
+        try:
+            await http.get(f"{URL}/a2a")
+        except httpx.HTTPError as error:
+            return error
+    raise AssertionError("the request did not fail")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_call_is_credential_refused_when_the_token_went_with_it(status: int) -> None:
+    error = refused_by_status(status)
+    assert isinstance(error.__cause__, httpx.HTTPStatusError)
+    assert failure_code(error, presented=True) == "credential_refused"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_call_is_undeclared_when_the_card_asked_for_nothing(status: int) -> None:
+    assert failure_code(refused_by_status(status), presented=False) == "undeclared_credential"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_card_request_is_card_needs_credential(status: int) -> None:
+    error = refused_by_status(status)
+    assert failure_code(error, card=True) == "card_needs_credential"
+    # Whatever was presented: the card's request never carries the token.
+    assert failure_code(error, card=True, presented=True) == "card_needs_credential"
+
+
+@pytest.mark.parametrize("status", [400, 404, 500, 502])
+def test_another_status_has_no_fixed_reason(status: int) -> None:
+    assert failure_code(refused_by_status(status), presented=True) is None
+
+
+@pytest.mark.parametrize(
+    ("fail", "code"),
+    [
+        (certificate_refused, "certificate"),
+        (forbidden, "host_forbidden"),
+        (name_not_resolved, "name_unresolved"),
+    ],
+    ids=["certificate", "forbidden", "unresolved"],
+)
+async def test_a_connection_failure_is_found_in_its_chain(
+    fail: Callable[[], None], code: str
+) -> None:
+    error = await failure_of(mapped_by_httpx(fail))
+    assert isinstance(error, httpx.ConnectError)
+    assert failure_code(error) == code
+    assert failure_code(error, card=True) == code
+    # Behind the SDK's own error too, as a call meets it.
+    try:
+        with handle_http_exceptions():
+            raise error
+    except A2AClientError as wrapped:
+        assert failure_code(wrapped, presented=True) == code
+
+
+async def test_any_other_failure_has_no_fixed_reason() -> None:
+    def refused_connection() -> None:
+        raise httpcore.ConnectError("[Errno 111] Connection refused")
+
+    assert failure_code(await failure_of(mapped_by_httpx(refused_connection))) is None
+    assert failure_code(RuntimeError("something else")) is None
+    assert failure_code(httpx.ReadTimeout("timed out")) is None
+
+
+def test_a_chain_that_loops_ends() -> None:
+    first, second = RuntimeError("one"), RuntimeError("two")
+    first.__context__, second.__context__ = second, first
+    assert failure_code(first) is None
+
+
+@pytest.mark.parametrize(
+    ("fail", "code"),
+    [
+        (certificate_refused, "certificate"),
+        (forbidden, "host_forbidden"),
+        (name_not_resolved, "name_unresolved"),
+    ],
+    ids=["certificate", "forbidden", "unresolved"],
+)
+async def test_a_card_read_says_why_its_connection_failed(
+    fail: Callable[[], None], code: CardCode
+) -> None:
+    async with client_of(mapped_by_httpx(fail)) as http:
+        with pytest.raises(CardError) as raised:
+            await read_card(http, URL, limit=5)
+    assert raised.value.problem == CardProblem(code, SENTENCES[code])
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_card_that_needs_a_credential_says_so(status: int) -> None:
+    problem, transport = await problem_of(make_stub("stub", card_body=b"", card_status=status))
+    assert problem == CardProblem(
+        "card_needs_credential", "The agent's card cannot be read without a credential."
+    )
+    (request,) = transport.requests
+    assert "authorization" not in request.headers
+
+
+def test_the_sentences_of_request_3() -> None:
+    assert {code: SENTENCES[code] for code in REQUEST_3} == {
+        "card_needs_credential": "The agent's card cannot be read without a credential.",
+        "credential_refused": "The agent refused the credential Freyja presented.",
+        "undeclared_credential": "The agent asks for a credential its card does not declare.",
+        "certificate": "The agent's certificate was not accepted.",
+        "host_forbidden": "The agent's host leads to an address agents may not be at.",
+        "name_unresolved": "The agent's host name could not be resolved.",
+    }
+    assert Refusal.of("credential_refused") == Refusal(
+        "credential_refused", SENTENCES["credential_refused"]
+    )
+
+
+REQUEST_3: tuple[ProblemCode, ...] = (
+    "card_needs_credential",
+    "credential_refused",
+    "undeclared_credential",
+    "certificate",
+    "host_forbidden",
+    "name_unresolved",
+)

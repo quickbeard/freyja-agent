@@ -463,7 +463,13 @@ def _warn_in_clear(name: str) -> None:
 
 
 def _warn_unusable(link: AgentLink, error: CardError) -> None:
-    """The warning for an agent whose card could not be read or used (FR-020, FR-030)."""
+    """The warning for an agent whose card could not be read or used (FR-020, FR-030).
+
+    Feature 006 (FR-027): each reason a card read finds is the sentence of its code, which
+    names neither the host nor a token, so the line holds the agent's name and no more. When
+    a reason is found later, the hand-off, the worker, and a check each say so, and a
+    refused request is logged by the link (``AgentLink.failed_call``).
+    """
     logger.warning("Agent %s cannot be used: %s", link.name, error.message)
 
 
