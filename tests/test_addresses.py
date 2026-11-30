@@ -1,6 +1,7 @@
 """The one form of an agent's address, and keeping addresses out of text and log lines
 (feature 005, FR-006, FR-028; research R11, R12)."""
 
+import json
 import logging
 import sys
 import time
@@ -124,8 +125,10 @@ def test_where_an_address_leads_is_its_port_and_path_however_this_machine_is_wri
     assert destination("http://localhost:9998/a") != destination("http://localhost:9998/b")
     assert destination("http://localhost:9998") != destination("http://localhost:9997")
     assert destination("http://localhost") == "80"
+    # Since feature 006 a remote address leads somewhere too, in a form no local one has.
+    assert destination("http://example.com:9998") == "//example.com:9998"
     with pytest.raises(AddressError):
-        destination("http://example.com:9998")
+        destination("ftp://localhost:9998")
 
 
 # Part 2 (T005): the scrubber and the log record factory.
@@ -581,3 +584,163 @@ def test_with_no_address_known_a_record_is_made_as_before() -> None:
         assert line.endswith("port=9998")
     finally:
         logging.setLogRecordFactory(before)
+
+
+# Part 6 (feature 006, T008): a remote agent's host by itself (FR-023, research R12).
+
+REMOTE = "http://remote-agents.example:9443"
+
+
+@pytest.fixture
+def remote() -> AddressScrubber:
+    made = AddressScrubber()
+    made.mark_saved(REMOTE)
+    made.mark_saved("http://heimdall:9000")
+    made.keep_name("heimdall", "http://heimdall:9000")
+    made.mark_saved("http://[2001:db8::7]:9000")
+    return made
+
+
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        ("at remote-agents.example", f"at {ADDRESS}"),
+        ("at remote-agents.example.", f"at {ADDRESS}."),
+        ("REMOTE-AGENTS.EXAMPLE refused", f"{ADDRESS} refused"),
+        ("host='remote-agents.example' port=9443", f"host='{ADDRESS}' port=9443"),
+        (f"{REMOTE}/x failed", f"{ADDRESS}/x failed"),
+        ("2001:db8::7 and [2001:db8::7]", f"{ADDRESS} and {ADDRESS}"),
+        # Followed by a port, or by a colon of prose (review of request 1).
+        # The port goes with the host, so that none is left behind.
+        ("Cannot connect to remote-agents.example:443", f"Cannot connect to {ADDRESS}"),
+        ("https://remote-agents.example:443/x", f"https://{ADDRESS}/x"),
+        (
+            "remote-agents.example: Name or service not known",
+            f"{ADDRESS}: Name or service not known",
+        ),
+        # Part of a longer name or word: another host, kept.
+        ("xremote-agents.example", "xremote-agents.example"),
+        ("remote-agents.example-two", "remote-agents.example-two"),
+        ("a.remote-agents.example", "a.remote-agents.example"),
+        ("remote-agents.example.com", "remote-agents.example.com"),
+    ],
+)
+def test_a_remote_host_by_itself_is_removed_where_it_stands_as_a_whole_name(
+    remote: AddressScrubber, text: str, cleaned: str
+) -> None:
+    assert remote.scrub_hosts(text) == cleaned
+
+
+def test_scrub_alone_removes_whole_addresses_and_keeps_a_bare_host(
+    remote: AddressScrubber,
+) -> None:
+    assert remote.scrub(f"{REMOTE} at remote-agents.example") == (
+        f"{ADDRESS} at remote-agents.example"
+    )
+
+
+@pytest.fixture
+def remote_factory(remote: AddressScrubber) -> Iterator[None]:
+    before = logging.getLogRecordFactory()
+    logging.setLogRecordFactory(logging.LogRecord)
+    install_log_scrubber(remote)
+    yield
+    logging.setLogRecordFactory(before)
+
+
+@pytest.mark.usefixtures("remote_factory")
+def test_an_agent_s_name_that_is_also_its_host_is_kept_and_its_address_is_not() -> None:
+    # The name is what the service shows of the agent; the host goes with its address
+    # (FR-023).
+    line = record_of(
+        "freyja_agent.delegates.a2a_tools",
+        "Agent %s: %s",
+        "heimdall",
+        "Agent 'heimdall' could not be reached at http://heimdall:9000",
+    )
+    assert line == (
+        "freyja_agent.delegates.a2a_tools Agent heimdall: Agent 'heimdall' could not be "
+        f"reached at {ADDRESS}"
+    )
+
+
+@pytest.mark.usefixtures("remote_factory")
+def test_the_service_s_own_line_loses_a_remote_host_by_itself() -> None:
+    line = record_of("freyja_agent.api.streaming", "%s", "The model named remote-agents.example")
+    assert "remote-agents.example" not in line
+
+
+@pytest.mark.usefixtures("remote_factory")
+def test_a_library_s_line_loses_a_remote_host_by_itself() -> None:
+    line = record_of(
+        "httpcore.connection",
+        "connect_tcp.started host=%r port=%d",
+        "remote-agents.example",
+        9443,
+    )
+    assert "remote-agents.example" not in line and "9443" not in line
+
+
+@pytest.mark.usefixtures("remote_factory")
+def test_any_other_logger_s_line_loses_a_remote_host_by_itself() -> None:
+    assert "remote-agents.example" not in record_of("uvicorn.error", "lost remote-agents.example")
+
+
+@pytest.mark.usefixtures("remote_factory")
+def test_a_traceback_of_the_service_s_own_line_loses_a_remote_host_by_itself() -> None:
+    logger = logging.getLogger("freyja_agent.test")
+    try:
+        raise OSError("connect to remote-agents.example failed")
+    except OSError:
+        record = logger.makeRecord(
+            "freyja_agent.test", logging.ERROR, __file__, 1, "failed", (), sys.exc_info()
+        )
+    assert "remote-agents.example" not in logging.Formatter().format(record)
+
+
+def test_a_console_run_keeps_a_bare_host_and_loses_a_whole_address() -> None:
+    from sse_starlette import ServerSentEvent
+
+    from freyja_agent.delegates.addresses import SCRUBBER
+    from freyja_agent.runtime.unattended import _scrubbed  # pyright: ignore[reportPrivateUsage]
+
+    SCRUBBER.mark_saved(REMOTE)
+    event = ServerSentEvent(
+        data=json.dumps({"text": f"the agent at {REMOTE} said remote-agents.example"}),
+        event="message",
+    )
+    text = json.loads(str(_scrubbed(event).data))["text"]
+    assert text == f"the agent at {ADDRESS} said remote-agents.example"
+
+
+def test_a_remote_ipv6_host_is_found_however_it_was_written() -> None:
+    made = AddressScrubber()
+    made.mark_saved("http://[2001:db8:0::7]:9000")
+    assert made.scrub("Connect call failed ('2001:db8::7', 9000, 0, 0)") == (
+        f"Connect call failed {ADDRESS}"
+    )
+    assert made.scrub_hosts("at 2001:db8::7 now") == f"at {ADDRESS} now"
+
+
+def test_a_name_is_kept_only_where_it_is_its_own_agent_s_host() -> None:
+    made = AddressScrubber()
+    made.mark_saved("http://billing:9000")
+    # Another agent's name, or one at another host, takes nothing out of the rule.
+    made.keep_name("billing", "http://127.0.0.1:9001")
+    made.keep_name("other", "http://billing:9000")
+    assert made.scrub_hosts("lost billing") == f"lost {ADDRESS}"
+    # The agent named for its own host: the word is its name, and stays.
+    made.keep_name("billing", "http://billing:9000")
+    assert made.scrub_hosts("lost billing") == "lost billing"
+    assert made.scrub_hosts("http://billing:9000/x") == f"{ADDRESS}/x"
+
+
+def test_a_host_known_at_another_port_leaves_no_port_for_a_later_pass_to_miss() -> None:
+    # A card cleaned while its host is known at one port, which names it at another that
+    # becomes an agent's later: the port goes with the host (review of request 1).
+    made = AddressScrubber()
+    made.mark_saved("https://remote-agents.example:9443")
+    once = made.scrub_hosts("I am at remote-agents.example:9751 now.")
+    made.mark_saved("https://remote-agents.example:9751")
+    assert made.scrub_hosts(once) == f"I am at {ADDRESS} now."
+    assert "9751" not in once

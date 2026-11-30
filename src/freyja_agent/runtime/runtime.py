@@ -550,6 +550,7 @@ class Runtime:
                 call_timeout=settings.a2a_call_timeout_seconds,
                 server_names=set(settings.mcp_servers),
                 taken_tool_names=RESERVED_TOOL_NAMES | {tool.name for tool in server_tools},
+                agent_hosts=settings.a2a_agent_hosts,
             )
             try:
                 agents = await registry.start()

@@ -17,7 +17,7 @@ takes effect on restart.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `url` | yes | Where the agent runs on this machine. Freyja reads the card from `<url>/.well-known/agent-card.json` and sends every request to this scheme, host, and port. |
+| `url` | yes | Where the agent runs: on this machine, or, since feature 006, at a host and port `FREYJA_A2A_AGENT_HOSTS` lists. Freyja reads the card from `<url>/.well-known/agent-card.json` and sends every request to this scheme, host, and port. |
 | `read_only` | no, default `false` | `true`: hand-offs, answers, and cancels to this agent run without approval. `false`: every one of them pauses for a decision. |
 
 The name is shown in proposals, logs, and the catalog, and names the agent's two tools:
@@ -30,7 +30,9 @@ and never repeating its value:
 
 - the name does not match `^[a-z][a-z0-9_-]{0,31}$`;
 - `url` is missing, not `http` or `https`, or its host is neither `localhost` nor a loopback IP
-  literal (`127.0.0.0/8`, `::1`, or an IPv4-mapped form of a loopback address);
+  literal (`127.0.0.0/8`, `::1`, or an IPv4-mapped form of a loopback address), nor, with its
+  port, an entry of `FREYJA_A2A_AGENT_HOSTS` (feature 006);
+- `url` is on another machine and carries a user name or a password (feature 006);
 - the entry has a field not listed above.
 
 Refused while agents start, with an error beginning `Agent '<name>'`, and the service does not

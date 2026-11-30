@@ -40,7 +40,7 @@ from tests.asgi_stream import StreamingASGITransport
 from tests.conftest import ServerApp
 from tests.fakes import FailingChatModel
 from tests.mcp_stub import make_stub
-from tests.nowhere import no_address, no_key
+from tests.nowhere import no_address, no_host, no_key
 from tests.telemetry_capture import Captured
 from tests.unattended_helpers import stream
 
@@ -54,6 +54,9 @@ CONTENT = "zebra"
 AGENT_PORT = 9747
 AGENT_URL = f"http://127.0.0.1:{AGENT_PORT}"
 OUTSIDE = "https://freyja.example.com"
+# Feature 006: the agent is at a host the deployment lists, which differs from its name.
+AGENT_HOST = "telemetry-agents.example"
+REMOTE_AGENT_URL = f"https://{AGENT_HOST}:{AGENT_PORT}"
 
 PROVIDER, MODEL = "anthropic", "claude-sonnet-5-5"
 OUTCOMES = {"end", "interrupt", "error", "stopped", "cancelled"}
@@ -84,7 +87,11 @@ def driven(make: Callable[..., ServerApp]) -> tuple[Captured, FailingChatModel, 
     model = FailingChatModel(
         script=[
             call("record_note", "c1", note=f"{CONTENT}-argument for {KEY}"),
-            call("handoff_to_stub", "c2", message=f"Greet the {CONTENT}-handoff at {AGENT_URL}."),
+            call(
+                "handoff_to_stub",
+                "c2",
+                message=f"Greet the {CONTENT}-handoff at {AGENT_URL} on {AGENT_HOST}.",
+            ),
             call("fail", "c3", reason=f"{CONTENT}-reason"),
             call(f"{CONTENT}_made_up_tool", "c4", detail=f"{CONTENT}-detail"),
             AIMessage(content=f"A {CONTENT}-reply."),
@@ -100,7 +107,8 @@ def driven(make: Callable[..., ServerApp]) -> tuple[Captured, FailingChatModel, 
     server = make_stub("work")
     made = make(
         model,
-        agents={"stub": {"url": AGENT_URL, "read_only": False}},
+        agents={"stub": {"url": REMOTE_AGENT_URL, "read_only": False}},
+        a2a_agent_hosts=[f"{AGENT_HOST}:{AGENT_PORT}"],
         servers={"work": {"command": "stub", "read_only": ["fail"]}},
         server_stubs={"work": server},
         a2a_server_callers={"alpha": {"token": CALLER_KEY}},
@@ -260,8 +268,9 @@ def test_no_key_token_address_or_text_of_a_run_is_in_any_span_or_metric(
     assert len(texts) > 100
     # The key and the caller's token.
     no_key(texts, MARK, "sk-")
-    # The agent's address.
+    # The agent's address, and its host by itself (feature 006).
     no_address(texts, AGENT_PORT)
+    no_host(texts, AGENT_HOST)
     # A message, an argument, a result, a reply, a reason, an error's text, a made-up name.
     no_key(texts, CONTENT)
     # The other address the service knows: where callers reach it.

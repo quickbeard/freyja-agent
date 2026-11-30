@@ -326,3 +326,63 @@ Two statements of the spec are brought in line in the same request:
 ## What is asked of the owner
 
 Nothing before phase 1. No CI file, `.gitleaks.toml`, coverage floor, `web/vitest.config.mts`, `web/playwright.config.ts`, or the constitution is changed by the plan.
+
+## Implementation Notes
+
+### Request 1 (2026-11-30): where an agent may be
+
+**Starting point (T001)**, on the branch as made from `main` at `20103f0`:
+- the service suite passed 2,591 tests, with 163 skipped, at 92.27% without the Postgres tests;
+- the web app passed 832 tests at 97.57% statements, 94.18% branches, 97.38% functions, and 98.1% lines.
+
+T002 made `freyja_test_remote`, where the Postgres tests pass.
+
+**Names chosen** where the tasks left them open:
+- `config.py`:
+  - `AgentHosts`, `agent_hosts()`, `agent_host()`, `host_key()`;
+  - `is_placed()`, `is_remote()`, `is_forbidden_destination()`, `carried()`;
+  - `NOT_PLACED`, the refusal's sentence;
+  - `canonical_address(url, hosts=())`, where `hosts=None` checks the form alone.
+- `agent_transport.py`: `CheckedTransport`, `CheckedBackend`, `ForbiddenDestination`, `trusted_context`, and `resolve`, the seam.
+- The registry: `agent_hosts`, as an argument and a property, and `HOST_NOT_ALLOWED`. `_why_not_in_use` became the public `why_not_in_use`.
+- `AddressScrubber.scrub_hosts` and `AddressScrubber.keep_name`.
+- `AgentLink.foreign`, for text a library or the agent wrote.
+
+**Built differently from the plan or the tasks:**
+1. **Environment entries are judged through a context variable.** An environment agent's address is judged against the agent hosts through a context variable set while `Settings` is read (`_HOSTS_BEING_READ`), not in a model validator of `Settings`. An error therefore keeps the location it had, `a2a_agents.<name>`, which `tests/test_a2a_config.py` asserts. An entry the service makes itself, for a saved agent's link, is not judged: the registry places saved agents.
+2. **The routes' placement check keeps the 422's shape.** The routes check placement and raise `RequestValidationError`, so the 422 has the shape every rule of an address gives and the console reads: `loc` `["body", "url"]`, with `msg`. The request's model and the store check the form only. The store's refusal of a remote address (`tests/test_saved_agent_store.py`, case `not-local`) became a refusal of a host that is no name. Placement is checked by the route before anything is requested, and again by the registry, which does not use an agent that is not placed.
+3. **A host that is an agent's name is never removed.** Research R12 had the log record factory protect an argument that is exactly an agent's name, and a first build left the service's own records to whole addresses only. The build that stands is simpler and closes a gap the first one had: the service logging a model's or a library's error that names a host would keep the host.
+   - A host that equals a known agent's name is never removed by itself anywhere (`keep_name`). After review this holds only for an agent whose own host is that word, and only for an agent that is saved or named in the environment: told by every link and by the registry, not by the add route, so an add that is refused keeps no name.
+   - Every other remote host by itself is removed from every log record, from `describe`, from card details, from the worker's lines, and from the error the list of threads keeps.
+   - This is FR-023's exception, applied where it arises. FR-029 asks the tests' hosts to differ from every name.
+4. **A gap that T007's test found.** `PATCH` on a saved agent that is not in use only because its host is not listed was accepted: the route's check asked whether the environment overrides the agent, not every reason it is not in use. It now asks `why_not_in_use`.
+5. **Suppressions, against the standing rule "no new Ruff suppression".**
+   - Two Ruff suppressions in `agent_transport.py`, one for each `timeout` parameter of httpcore's `AsyncNetworkBackend` interface (`ASYNC109`), whose name the interface fixes. Their reason is beside them, as AGENTS.md asks. The test's stand-in backend has the same one.
+   - A `cast` gives httpcore's `AnyIOBackend` its interface. httpcore defines a stand-in class with no methods for when anyio is missing, and pyright reads that one.
+6. **An existing test changed.** `tests/test_addresses.py` expected `destination` to refuse a remote address. It now gives `//host:port`, as FR-005 has it.
+7. **A failure's cause chain.** A failed name resolution reaches httpx with `socket.gaierror` as the context of httpcore's error, not its cause. Request 3's classifier (R10) walks `__context__` as well as `__cause__`.
+8. **Web fixtures updated now.** The web app's fixtures held feature 005's sentence for an address not on this machine (`NOT_THIS_MACHINE` in `web/e2e/api.ts`, `agent-form.test.tsx`). They now hold `NOT_PLACED`'s sentence, the one the service sends since this request, instead of waiting for request 2.
+9. **Order of work.** The code of T010 to T018 was written before its tests. Two tests were shown failing on purpose instead:
+   - the remote part of the address proof, by turning bare-host removal off;
+   - the pin of httpx's pool (T005), by its design: it fails when the request is not resolved through the seam.
+
+**Review of the diff (T022)** by a reader that had not written it, given the files and six questions. It found four medium and six low problems. Each was checked against the code and fixed in this request, with a test that fails without the fix, apart from the two the last item names:
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | An environment agent at a remote address the saved form refuses (with a query) was given a local destination by the registry's fallback. A saved local agent on that port was then refused as the environment's, and a saved remote one was not. | The fallback writes `//host:port` for a remote address. `test_agents_remote.py` |
+| 2 | Medium | `keep_name` kept any agent's name out of bare-host removal, for every host, and the add route told it before the card was read. A refused add could switch the removal off for another agent's host. | A name is kept only for its own agent's host, and only for agents saved or named in the environment (note 3). `test_addresses.py` |
+| 3 | Medium | A host followed by a colon (`host:443`, `host: Name or service not known`) was not removed. | A name or IPv4 host may be followed by a colon, and a port written after it goes with it. Without that, a card cleaned while its host was known at another port kept a port that no later pass could find. The full suite found that case when the fix first ran. `test_addresses.py` |
+| 4 | Low | The setting accepted this machine in shorthand: `127.1`, `0x7f000001`, `2130706433`, `0`, `*.localhost`. | Refused. The check at each connection already refused them. `test_agent_hosts.py` |
+| 5 | Low | A move to a place not listed was checked after the agent was looked up, so it could answer 404 or 409 first. | Checked before. |
+| 6 | Low | The web app's fixtures held the old sentence. | Updated (note 8). |
+| 7 | Low | An environment entry handed to the registry other than through `Settings` was not judged. | The registry refuses it at start. `test_agents_remote.py` |
+| 8 | Low | The scrubber compared an IPv6 host as written, so `[2001:db8:0::7]` was not found as `2001:db8::7`. | Compressed. `test_addresses.py` |
+| 9 | Low | A TLS context was made, and the trust store parsed, for every link and card read. | One context for each place the store is read from (`SSL_CERT_FILE`, `SSL_CERT_DIR`). |
+| 10 | Low | Left as they are. The wording of a refused environment entry, and of an address whose host is no name, changed with no agent host set; these are errors, not behavior FR-028 counts. `fd00:ec2::254`, a cloud's metadata address that is not link-local, is outside FR-005a as written. | Not changed. |
+
+**Checked by hand (T023)**, on `freyja_check_006`, port 8030, from an environment file of its own:
+- the service starts with `FREYJA_A2A_AGENT_HOSTS` set;
+- `POST /agents` at a host not listed is refused with 422 and the rule's sentence, and nothing of the host is logged;
+- a listed host that does not resolve is refused as `no_answer`, until request 3 gives it `name_unresolved`;
+- an environment agent at a host not listed stops startup, naming the agent and not the host.

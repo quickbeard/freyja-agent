@@ -39,7 +39,7 @@ Remove the line from `.env` to go back to a service with no agents.
 
 `FREYJA_A2A_AGENTS` is one JSON object on one line, in single quotes, mapping an agent name (lowercase letters, digits, hyphen, underscore; starting with a letter; at most 32 characters) to an entry with two fields:
 
-- `url`: where the agent serves its card, `http` or `https`, on `localhost` or a loopback address; any other host is refused without a lookup. Every request goes to that host and port: from the card the service keeps only the path of the agent's JSON-RPC interface, and it follows no redirect.
+- `url`: where the agent serves its card, `http` or `https`, on `localhost` or a loopback address, or at a host and port `FREYJA_A2A_AGENT_HOSTS` lists (**Agents on other machines** below); any other host is refused without a lookup. Every request goes to that host and port: from the card the service keeps only the path of the agent's JSON-RPC interface, and it follows no redirect.
 - `read_only`: `true` sets the agent to Auto: every message to it runs without approval while the agents' approval mode is Auto (see [Auto mode](#auto-mode)). Without it the agent is Manual: every hand-off, answer, and cancel to that agent pauses for a decision, on the orchestrator and on its subagent. **Silence means gated**, and nothing the agent's card says about itself changes that.
 
 ```bash
@@ -47,6 +47,48 @@ FREYJA_A2A_AGENTS='{"hello": {"url": "http://127.0.0.1:9999", "read_only": true}
 ```
 
 Agent names and tool server names share one namespace: an agent may not be named like a configured server.
+
+## Agents on other machines
+
+An agent that runs elsewhere, in another container or on another host, is reached at a host
+and port the deployment lists in `FREYJA_A2A_AGENT_HOSTS`, as a JSON list of `host:port`
+entries:
+
+```bash
+FREYJA_A2A_AGENT_HOSTS='["agents.example.com:8443", "10.0.4.7:9000", "[2001:db8::7]:9000"]'
+FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443"}}'
+```
+
+- An entry is one host, a name or an IP address with IPv6 in brackets, and always its port.
+  Several agents on one host need one entry per port. No scheme, path, or wildcard, and never
+  this machine (`localhost`, a loopback address), the unspecified address, or a link-local
+  address: this machine is accepted without the list. At most 50. An entry that breaks a rule
+  stops startup with an error that names the setting and not the entry.
+- An address is accepted when its host and its port, or the scheme's usual port when it
+  writes none, are an entry. Capitals and one trailing dot are ignored, an IP address is
+  compared by its value, and a name in another alphabet is written in its `xn--` form.
+  Nothing is looked up to decide, so an IP address is not accepted because a listed name
+  resolves to it.
+- Each time the service opens a connection to such an agent, it finds where the name leads
+  and refuses to connect when any address it leads to is a loopback, unspecified, or
+  link-local address, so a name cannot lead the service to its own API or to an address where
+  a platform serves credentials. Otherwise it connects to the addresses it checked, the next
+  when one does not answer. Any other destination is the deployment's to vouch for.
+- Over `https`, the agent's certificate is checked against the certificate authorities this
+  machine trusts, and against the host in the address; no setting turns that off. An
+  authority a deployment installs on the machine is honored. This holds for agents on this
+  machine too.
+- The same rule applies to an agent an operator adds or moves through the Agents routes: an
+  address that is neither on this machine nor at an agent host is refused before anything is
+  requested from it. A saved agent whose host is no longer listed when the service starts is
+  not in use, with the reason; its pending tasks are given up, and it can only be removed until
+  its host is listed again.
+- A remote agent's address is kept out of everything an agent's address is kept out of, and
+  so is its host by itself, unless the host is also an agent's name. A console run takes the
+  whole address out of every text, and leaves a host by itself where an agent, the model, or
+  a person wrote it.
+- `FREYJA_A2A_AGENT_HOSTS` is not `FREYJA_ALLOWED_HOSTS`, which lists the names the service
+  itself answers to.
 
 ## Hand-offs, answers, and cancels
 
@@ -93,7 +135,7 @@ Before it is used, know that:
 - **A saved agent's name never changes.** Its approval choice and its address can be changed, and it can be removed, as the next sections say.
 - **Every instance has to run this version before the first agent is saved.** An instance on an earlier version knows no saved agent and gives up the tasks of an agent it does not know.
 
-A name is in the form the environment's agents use, and an address is `http` or `https` on this machine (`localhost` or a loopback IP address), with no user name, password, query, or fragment. It is kept in one form, such as `http://127.0.0.1:9998`. A request is refused, and nothing is saved, with:
+A name is in the form the environment's agents use, and an address is `http` or `https` on this machine (`localhost` or a loopback IP address) or at an agent host, with no user name, password, query, or fragment. An address elsewhere is refused with 422 on `url` before anything is requested from it. It is kept in one form, such as `http://127.0.0.1:9998`. A request is refused, and nothing is saved, with:
 
 - 422 and the field's error when a value breaks a rule, never repeating the value;
 - 409 `name_taken` when another agent or a tool server has the name, or when another tool has the name of one of the agent's two tools, and `address_taken` when another agent is at the address, however this machine is written, also an agent named in the environment whose address carries a user name, a query, or a fragment;
@@ -172,7 +214,7 @@ An instance has two kinds of agent, and `GET /agents` lists both: the ones named
 - **The environment comes first.** A saved agent cannot take the name or the address of an agent named in the environment, nor the name of a tool server, and neither of its two tool names may be another tool's. When a restart gives the environment one of those, the environment's is the one in use: the saved agent is listed as `not_in_use` with the reason, its pending tasks are given up, a proposal that waited for it is never sent to the environment's agent, and it can only be removed. When a later restart takes the conflict away, it is in use again as it was saved.
 - **A change reaches every instance sharing the database** at its next run, its next reading of the list or the catalog, and its next round of watching. A run in progress keeps the tools it started with.
 
-**What anyone who can reach the service's port can now do.** The service has no authentication. Beside starting runs and deciding proposals, such a client can add an agent, on this machine only, since an address must be `localhost` or a loopback address; switch a saved agent to run without approval, and set the agents' approval mode to Auto, so that no person sees what is sent to an Auto agent; move a saved agent to another address on this machine; remove one; and have any agent's card read again. It can read every saved agent's address. A web page of another origin can do none of this through a browser: the Agents routes refuse it, and give it no permission to read an answer. Keep the service bound to an address only its operators reach.
+**What anyone who can reach the service's port can now do.** The service has no authentication. Beside starting runs and deciding proposals, such a client can add an agent, on this machine or at any agent host the deployment lists, and nowhere else; switch a saved agent to run without approval, and set the agents' approval mode to Auto, so that no person sees what is sent to an Auto agent; move a saved agent to another address on this machine; remove one; and have any agent's card read again. It can read every saved agent's address. A web page of another origin can do none of this through a browser: the Agents routes refuse it, and give it no permission to read an answer. Keep the service bound to an address only its operators reach.
 
 ## Check an agent
 
@@ -194,7 +236,7 @@ A check is refused, and the agent is not contacted, with 409 `check_busy` while 
 
 ## When an agent fails
 
-At startup, an entry that is invalid in itself stops the service with an error that names the agent, and nothing listens: an address not on this machine, a name shared with a tool server, or a tool name already taken.
+At startup, an entry that is invalid in itself stops the service with an error that names the agent, and nothing listens: an address neither on this machine nor at an agent host, an address on another machine with a user name or a password, a name shared with a tool server, or a tool name already taken.
 
 An agent whose card cannot be used does not stop startup: a card that cannot be read within `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS` or is redirected, or one that requires authentication, accepts no text, or offers no JSON-RPC interface. The service starts, logs a warning that names the agent and the reason, and lists the agent as not reachable with that reason. The agent keeps both of its tools, and a hand-off to it becomes an error result naming it. Nothing is sent to an agent the service has read no usable card from. All agents are tried at once, so any number of agents that are down delay startup by one time limit. An agent that answers later is used without a restart: the next hand-off to it reads its card first, inside the hand-off's own time limit, and while it has a pending task the service asks for its card once in each round of watching.
 

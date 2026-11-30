@@ -143,8 +143,8 @@ Request N is the plan's phase N. The task phases are numbered one higher, since 
 
 **Purpose**: know the starting point. No code changes.
 
-- [ ] T001 Run `uv run pytest --cov` and, in `web/`, `pnpm test:coverage` on the branch as made from `main`, and record the two coverage numbers in plan.md. T087 compares the finished feature with them.
-- [ ] T002 [P] Make a database of this feature's own for the opt-in Postgres tests: `docker exec freyja-agent-postgres-1 createdb -p 5434 -U freyja freyja_test_remote`. Then show that `FREYJA_TEST_DATABASE_URI=postgresql://freyja:freyja@localhost:5434/freyja_test_remote uv run pytest tests/integration` passes. Never use `freyja_test`, and never stop the container.
+- [X] T001 Run `uv run pytest --cov` and, in `web/`, `pnpm test:coverage` on the branch as made from `main`, and record the two coverage numbers in plan.md. T087 compares the finished feature with them.
+- [X] T002 [P] Make a database of this feature's own for the opt-in Postgres tests: `docker exec freyja-agent-postgres-1 createdb -p 5434 -U freyja freyja_test_remote`. Then show that `FREYJA_TEST_DATABASE_URI=postgresql://freyja:freyja@localhost:5434/freyja_test_remote uv run pytest tests/integration` passes. Never use `freyja_test`, and never stop the container.
 
 **Checkpoint**: both suites pass, unchanged.
 
@@ -165,7 +165,7 @@ A card that asks for any credential is still refused as today: no token exists y
 
 ### Tests
 
-- [ ] T003 [P] Write `tests/test_agent_hosts.py` for the setting (FR-001, R1):
+- [X] T003 [P] Write `tests/test_agent_hosts.py` for the setting (FR-001, R1):
   - **Accepted**: `["A.Example.:443", "10.0.4.7:9000", "[2001:db8:0::7]:9000"]` is kept as `{("a.example", 443), ("10.0.4.7", 9000), ("2001:db8::7", 9000)}`.
   - **A duplicate after normalizing**: `["a.example:443", "A.Example.:443"]` is refused.
   - **Each refused with an error naming `FREYJA_A2A_AGENT_HOSTS` and holding no part of the entry**:
@@ -180,7 +180,7 @@ A card that asks for any credential is still refused as today: no token exists y
     - 51 entries;
     - a value that is not a JSON list of strings.
   - **Empty** by default, and empty changes nothing: every address the tests of `tests/test_addresses.py` accept or refuse today gets the same answer.
-- [ ] T004 [P] Extend `tests/test_agent_hosts.py` for addresses (FR-002, FR-004, FR-005, R2):
+- [X] T004 [P] Extend `tests/test_agent_hosts.py` for addresses (FR-002, FR-004, FR-005, R2):
   - **`canonical_address(url, agent_hosts)`**:
     - accepts `https://remote-agents.example:9443/a2a` when `("remote-agents.example", 9443)` is listed;
     - refuses it when only port 443 is listed, with the sentence of contracts/agents-api.md;
@@ -193,7 +193,7 @@ A card that asks for any credential is still refused as today: no token exists y
     - not listed: startup fails naming the agent and the rule, and the error holds neither the address nor the host;
     - listed: it starts.
   - **An environment agent's address with a user name or a password** is refused when the address is remote (FR-007; the token's half is T026).
-- [ ] T005 [P] Write `tests/test_agent_transport.py` (FR-005a, FR-018, SC-013, SC-014, R3, R4). Drive `CheckedBackend` with a resolver seam and an inner backend that records what it was asked to dial.
+- [X] T005 [P] Write `tests/test_agent_transport.py` (FR-005a, FR-018, SC-013, SC-014, R3, R4). Drive `CheckedBackend` with a resolver seam and an inner backend that records what it was asked to dial.
   - **Refused**: a name that resolves to `127.0.0.1`, `::1`, `0.0.0.0`, `0.1.2.3`, `::`, `169.254.169.254`, `fe80::1`, `::ffff:127.0.0.1`, `2002:7f00:1::` (6to4 of loopback), or a Teredo address of loopback is refused with `ForbiddenDestination`, and nothing is dialled.
   - **Mixed**: a name that resolves to one allowed and one forbidden address is refused as a whole.
   - **Several allowed addresses** are dialled in order, the next one when the first does not answer (F2).
@@ -202,7 +202,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - **Time**: a resolver that never answers is bounded by the request's `asyncio.timeout` (F1).
   - **`connect_unix_socket`** is refused.
   - **An `CheckedTransport`'s** connection pool is a `CheckedBackend` pool. This test pins httpx's `_pool` and fails when an httpx upgrade stops using it.
-- [ ] T006 [P] Extend `tests/test_agent_transport.py` with trust (FR-018, SC-013, R4, R16).
+- [X] T006 [P] Extend `tests/test_agent_transport.py` with trust (FR-018, SC-013, R4, R16).
   - **Setup**: make an authority and two certificates with `cryptography`, one for `remote-agents.example` and one for `other.example`. Serve each on a TLS listener on loopback.
   - **Seams**: point `SSL_CERT_FILE` at the authority with `monkeypatch`. Pass the forbidden-destination check with the inner-backend seam: the test's resolver maps `remote-agents.example` to `192.0.2.10`, and its inner backend dials the listener.
   - **Expected**:
@@ -210,7 +210,7 @@ A card that asks for any credential is still refused as today: no token exists y
     - the second is refused, and the cause chain holds `ssl.SSLCertVerificationError`;
     - without `SSL_CERT_FILE`, the first is refused too.
   - **Local agents**: a local agent's transport also verifies against the machine's store, not certifi.
-- [ ] T007 [P] Extend `tests/test_agents_api.py` and `tests/test_saved_agent_store.py` for saved agents at remote addresses (FR-002, FR-004, FR-005, SC-007).
+- [X] T007 [P] Extend `tests/test_agents_api.py` and `tests/test_saved_agent_store.py` for saved agents at remote addresses (FR-002, FR-004, FR-005, SC-007).
   - **Add and move** at an agent host succeed. Each also succeeds without the host listed again in the request.
   - **An add or a move elsewhere** is refused with 422 `invalid` and the rule. Nothing is saved, and the stand-in's record shows no request for that host.
   - **Two saved agents**, one at `http://127.0.0.1:9443/x` and one at `http://remote-agents.example:9443/x`, are both saved: their destinations differ.
@@ -220,7 +220,7 @@ A card that asks for any credential is still refused as today: no token exists y
     - its pending tasks are given up as at a removal;
     - PATCH and check are refused as for any agent not in use, and DELETE is allowed;
     - at a later start with the host listed, it is in use again.
-- [ ] T008 [P] Extend `tests/test_addresses.py` for `scrub_hosts` (FR-023, R12):
+- [X] T008 [P] Extend `tests/test_addresses.py` for `scrub_hosts` (FR-023, R12):
   - **Whole names only**: with `http://remote-agents.example:9443` registered, `scrub_hosts` removes `remote-agents.example` standing alone, followed by a sentence's dot, and in `host='remote-agents.example' port=9443`. It does not remove it inside `xremote-agents.example`, `remote-agents.example-two`, or `a.remote-agents.example`.
   - **`scrub` is unchanged**: it removes the whole address and leaves the bare name.
   - **The record factory**, with an agent named `heimdall` whose host is `heimdall`:
@@ -228,29 +228,29 @@ A card that asks for any credential is still refused as today: no token exists y
     - removes `heimdall` from the second argument when it is a library's text;
     - removes it from an `httpcore` record's message.
   - **A console run's events** (`UnattendedRuns._scrubbed`) keep the bare host and lose the whole address.
-- [ ] T009 [P] Extend the proofs with the recognizable host (FR-023, SC-006):
+- [X] T009 [P] Extend the proofs with the recognizable host (FR-023, SC-006):
   - `tests/nowhere.py` gains `no_host(texts, *hosts)`, which finds a host only as a whole name, as `holds_port` finds a port.
   - `tests/test_agents_address_nowhere.py`, `tests/test_thread_index_nowhere.py`, and `tests/test_telemetry_nowhere.py` each gain one saved agent and one environment agent at the recognizable host, and run `no_host` beside `no_address` over everything they already search.
   - The saved agent's address may appear only in `url` of the Agents routes' answers. The environment agent's appears nowhere.
 
 ### Implementation
 
-- [ ] T010 Add `a2a_agent_hosts: frozenset[tuple[str, int]]` to `Settings` in `src/freyja_agent/config.py`, read from `FREYJA_A2A_AGENT_HOSTS` with `NoDecode` and a validator (R1).
+- [X] T010 Add `a2a_agent_hosts: frozenset[tuple[str, int]]` to `Settings` in `src/freyja_agent/config.py`, read from `FREYJA_A2A_AGENT_HOSTS` with `NoDecode` and a validator (R1).
   - Strip, lowercase, and drop one trailing dot from each entry.
   - Split `host:port`, with IPv6 in brackets.
   - Accept an IP address in its compressed form, or a name matching `HOST_NAME`.
   - Refuse every form T003 lists, with one error that names the setting and not the entry.
   - The maximum is 50.
-- [ ] T011 Change `canonical_address(url)` and `destination(url)` in `src/freyja_agent/config.py` (R2).
+- [X] T011 Change `canonical_address(url)` and `destination(url)` in `src/freyja_agent/config.py` (R2).
   - `canonical_address` takes the agent hosts as an argument. It accepts a host that is local, or a `(host, port)` that is listed, with the scheme's usual port when none is written. Its refusal sentence for any other host is the one in contracts/agents-api.md.
   - `destination` gives `//<host>:<port><path>` for a remote address and keeps `<port><path>` for a local one.
   - Every caller passes `settings.a2a_agent_hosts` or the registry's copy: `api/agents.py`, `delegates/agent_registry.py` (`_destination`), and the saved-agent store if it calls either.
-- [ ] T012 Move the locality check of `A2aAgentConfig._local_address` in `src/freyja_agent/config.py` to a `Settings` model validator, which runs after every field is read (R2).
+- [X] T012 Move the locality check of `A2aAgentConfig._local_address` in `src/freyja_agent/config.py` to a `Settings` model validator, which runs after every field is read (R2).
   - Each environment agent's address must be local or at an agent host.
   - A remote address must not carry a user name or a password.
   - The error names the agent and the rule, never the address.
   - The scheme check stays in `A2aAgentConfig`.
-- [ ] T013 [P] Create `src/freyja_agent/delegates/agent_transport.py` (R3, R4):
+- [X] T013 [P] Create `src/freyja_agent/delegates/agent_transport.py` (R3, R4):
   - `ForbiddenDestination(httpcore.ConnectError)`, whose message is fixed and holds no host or address;
   - `CheckedBackend(inner, resolve=anyio.getaddrinfo)`, implementing `httpcore.AsyncNetworkBackend`:
     - `connect_tcp` resolves and judges every address. It unwraps IPv4-mapped, 6to4, and Teredo addresses, and treats `0.0.0.0/8` as unspecified.
@@ -261,51 +261,51 @@ A card that asks for any credential is still refused as today: no token exists y
   - `trusted_context()`, returning `ssl.create_default_context()`;
   - `CheckedTransport(httpx.AsyncHTTPTransport)`, whose `__init__` calls the base and then sets `self._pool = httpcore.AsyncConnectionPool(ssl_context=trusted_context(), network_backend=CheckedBackend(httpcore.AnyIOBackend()))`. The private attribute gets a comment that gives the reason and names the test that pins it.
   - Describe the module in `src/freyja_agent/delegates/AGENTS.md`.
-- [ ] T014 Change `default_transport(name, url)` in `src/freyja_agent/delegates/a2a_agents.py`:
+- [X] T014 Change `default_transport(name, url)` in `src/freyja_agent/delegates/a2a_agents.py`:
   - an `CheckedTransport` for a remote address;
   - `httpx.AsyncHTTPTransport(verify=trusted_context())` for a local one.
 
   `read_card_at` and every link already take their transport through it (R3, R4).
-- [ ] T015 Add `host_not_allowed` to `AgentRegistry._why_not_in_use` in `src/freyja_agent/delegates/agent_registry.py`, with the sentence of contracts/agents-api.md and the existing warning about agents not in use (FR-004). The registry holds the agent hosts it was given at start.
-- [ ] T016 In `src/freyja_agent/delegates/addresses.py`, give the address scrubber the remote hosts of the addresses it is told, and add `scrub_hosts(text)` as R12 gives it.
+- [X] T015 Add `host_not_allowed` to `AgentRegistry._why_not_in_use` in `src/freyja_agent/delegates/agent_registry.py`, with the sentence of contracts/agents-api.md and the existing warning about agents not in use (FR-004). The registry holds the agent hosts it was given at start.
+- [X] T016 In `src/freyja_agent/delegates/addresses.py`, give the address scrubber the remote hosts of the addresses it is told, and add `scrub_hosts(text)` as R12 gives it.
   - Without the early return for text without `:` or `('`.
   - Boundaries are those of `_HOST_AND_PORT`, with a dot that ends a sentence allowed.
   - `_rebuild` replaces the host set whole, as it does the others.
-- [ ] T017 In `src/freyja_agent/delegates/addresses.py`, have the record factory apply `scrub_hosts`:
+- [X] T017 In `src/freyja_agent/delegates/addresses.py`, have the record factory apply `scrub_hosts`:
   - to the message;
   - to each argument, apart from one that is exactly a known agent name;
   - to the formatted traceback.
 
   The registry tells the scrubber every agent name it makes a link for or lists as not in use (R12).
-- [ ] T018 Apply `scrub_hosts` where the service words text about an agent (R12):
+- [X] T018 Apply `scrub_hosts` where the service words text about an agent (R12):
   - `AgentLink.describe` in `src/freyja_agent/delegates/a2a_agents.py`, on the part that came from a library or an agent, before it is put into a sentence;
   - card details, through `cleaned` in `src/freyja_agent/delegates/agent_cards.py`;
   - the worker's `_describe` in `src/freyja_agent/delegates/delegation_worker.py`;
   - a run's error kept in and read from the list of threads (`src/freyja_agent/runtime/unattended.py` `_ended`, `src/freyja_agent/api/thread_index.py`).
 
   `UnattendedRuns._scrubbed` keeps `scrub`.
-- [ ] T019 Add `FREYJA_A2A_AGENT_HOSTS` to `.env.example`, with its rule, an example, and a sentence saying it is not `FREYJA_ALLOWED_HOSTS`. Name it in `src/freyja_agent/AGENTS.md`, and change that file's description of `A2aAgentConfig` from "a loopback `url`".
-- [ ] T020 Update `docs/agents.md` and the README's Configuration table:
+- [X] T019 Add `FREYJA_A2A_AGENT_HOSTS` to `.env.example`, with its rule, an example, and a sentence saying it is not `FREYJA_ALLOWED_HOSTS`. Name it in `src/freyja_agent/AGENTS.md`, and change that file's description of `A2aAgentConfig` from "a loopback `url`".
+- [X] T020 Update `docs/agents.md` and the README's Configuration table:
   - an agent may be at an agent host;
   - every connection to a remote agent is checked;
   - certificates are checked against the machine's trust store.
 
   Remove every statement that agents must be on this machine. Update `specs/003-a2a-agent-delegation/contracts/agent-config.md` for the address rule.
-- [ ] T021 Run `tests/test_agents_md.py`, the whole suite, and the Postgres tests against `freyja_test_remote`.
-- [ ] T022 Have an independent reviewer read the diff as the standing rules give it. Ask:
+- [X] T021 Run `tests/test_agents_md.py`, the whole suite, and the Postgres tests against `freyja_test_remote`.
+- [X] T022 Have an independent reviewer read the diff as the standing rules give it. Ask:
   - whether any path reaches a remote agent without the checked transport;
   - whether a forbidden destination can be reached by any spelling;
   - whether a remote host can reach a log line, an answer, a stream, a thread, or the list of threads;
   - whether an agent's name can be removed.
 
   Act on findings as the rules say.
-- [ ] T023 Check by hand, on a check instance:
+- [X] T023 Check by hand, on a check instance:
   - the service starts with `FREYJA_A2A_AGENT_HOSTS` set;
   - it refuses to start with an environment agent at a host that is not listed, naming the agent and not the host;
   - an add through `POST /agents` at a host that is not listed is refused.
 
   The quickstart's sections need the stand-in's `--host` (T034) and are walked from request 2.
-- [ ] T024 Record in plan.md the names chosen and anything built differently.
+- [X] T024 Record in plan.md the names chosen and anything built differently.
 
 **Checkpoint**: request 1. An agent on another host, at an allowed host and port, can be handed work when its card asks for no credential. No connection reaches a forbidden destination, and no remote host leaves the service outside the Agents routes' `url`.
 

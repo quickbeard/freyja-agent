@@ -112,7 +112,7 @@ def _summary(
         error=(
             RunError(
                 code=record.error_code or "internal",
-                message=SCRUBBER.scrub(record.error_message or ""),
+                message=SCRUBBER.scrub_hosts(record.error_message or ""),
             )
             if status == "failed"
             else None

@@ -45,7 +45,7 @@ from a2a.types import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_CURRENT, VERSION_HEADER
 
-from freyja_agent.config import A2aAgentConfig
+from freyja_agent.config import A2aAgentConfig, is_remote
 from freyja_agent.delegates.addresses import ADDRESS as ADDRESS
 from freyja_agent.delegates.addresses import SCRUBBER
 
@@ -61,6 +61,7 @@ from freyja_agent.delegates.agent_cards import (
 )
 from freyja_agent.delegates.agent_cards import SkillSummary as SkillSummary
 from freyja_agent.delegates.agent_cards import card_problem as card_problem
+from freyja_agent.delegates.agent_transport import CheckedTransport, trusted_context
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +74,12 @@ Source = Literal["environment", "saved"]
 AgentTransport = Callable[[str, str], httpx.AsyncBaseTransport]
 
 
-def default_transport(_name: str, _url: str) -> httpx.AsyncBaseTransport:
-    return httpx.AsyncHTTPTransport()
+def default_transport(_name: str, url: str) -> httpx.AsyncBaseTransport:
+    """The network: for a remote address, the transport that checks where each connection
+    leads (feature 006, FR-005a); for every address, the machine's trust store (FR-018)."""
+    if is_remote(url):
+        return CheckedTransport()
+    return httpx.AsyncHTTPTransport(verify=trusted_context())
 
 
 class AgentStartupError(RuntimeError):
@@ -195,6 +200,7 @@ class AgentLink:
         self.on_card_changed: Callable[[AgentLink], None] | None = None
         # The address is known to the scrubber before anything requests it (005 research R12).
         SCRUBBER.mark_saved(config.url)
+        SCRUBBER.keep_name(name, config.url)
         # An explicit transport: no proxy of the environment applies. No redirect is followed
         # (005 FR-027, research R13).
         self._http = agent_http_client(name, config.url, transport=transport, timeout=call_timeout)
@@ -214,9 +220,16 @@ class AgentLink:
             return None
         return f"{self.agent_id}:{self.address_version}"
 
+    @staticmethod
+    def foreign(text: str) -> str:
+        """Text a library or the agent wrote, before it goes into a sentence of the
+        service's: without known addresses, and without a remote agent's host by itself
+        (feature 006, FR-023)."""
+        return SCRUBBER.scrub_hosts(text)
+
     def describe(self, text: str) -> str:
         """Text about this agent that is safe to log, to raise, and to store (005 FR-028)."""
-        return SCRUBBER.scrub(text)[:ERROR_TEXT_LIMIT]
+        return SCRUBBER.scrub_hosts(text)[:ERROR_TEXT_LIMIT]
 
     def mark(self, reachable: bool, error: str | None = None) -> None:
         """Record the outcome of the most recent attempt to use the agent.
@@ -301,7 +314,7 @@ class AgentLink:
             self.streaming = card.capabilities.streaming
             self.connected = True
             self._note(True)
-            details = card_details(card, SCRUBBER.scrub)
+            details = card_details(card, SCRUBBER.scrub_hosts)
             self.last_read = details
             if self.source == "environment":
                 # A saved agent's details are the kept ones, and change only by an operator's
@@ -638,7 +651,7 @@ async def send_message(
             link.mark(False, f"it did not answer within {link.call_timeout:g} seconds")
             return outcome
     except Exception as exc:  # every failure becomes an outcome; none ends a run
-        error = link.describe(str(exc) or type(exc).__name__)
+        error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
         link.mark(False, error)
         if not outcome.acknowledged:
             outcome.error = error

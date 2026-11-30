@@ -531,7 +531,7 @@ export const ENVIRONMENT_NAME_TAKEN =
   "An agent named in the environment has this name.";
 export const AGENT_ADDRESS_TAKEN = "Another saved agent is at this address.";
 export const NOT_THIS_MACHINE =
-  "The address must be on this machine: localhost or a loopback IP address.";
+  "The address must be on this machine or at a host and port this deployment names for agents.";
 export const NO_SUCH_AGENT = "There is no agent with this id.";
 export const NOT_IN_USE_NOT_CHECKED =
   "This saved agent is not in use, so it cannot be checked.";

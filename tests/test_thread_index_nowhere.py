@@ -21,7 +21,18 @@ from langchain_core.messages import AIMessage
 from tests.a2a_stub import make_stub
 from tests.conftest import A2aApp, LlmApp
 from tests.fakes import FailingChatModel
-from tests.nowhere import MARK, LeakyModel, Seen, found, logged, no_address, no_key, profile
+from tests.nowhere import (
+    MARK,
+    LeakyModel,
+    Seen,
+    found,
+    holds_host,
+    logged,
+    no_address,
+    no_host,
+    no_key,
+    profile,
+)
 from tests.unattended_helpers import Reader, idle
 
 # A port nothing else in the suite uses, so finding it means an address got out.
@@ -325,3 +336,49 @@ def test_an_address_saved_as_an_agent_after_a_run_failed_is_not_in_its_row(
     assert row["error"]["code"] == "model_error"
     assert "could not take a request that names" in row["error"]["message"]
     no_address(after.texts, LATER_PORT)
+
+
+# Feature 006, T009: a remote agent's host. A console run's events keep a host by itself, by
+# the owner's answer of 2026-11-30 (FR-023), and lose the whole address; the reason the list
+# keeps and gives loses the host by itself as well, and so does every line logged.
+REMOTE_HOST = "remote-agents.example"
+REMOTE_URL = f"https://{REMOTE_HOST}:9784"
+
+
+def test_a_remote_host_is_in_no_row_of_the_list_and_in_no_line_logged(
+    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    model = FailingChatModel(
+        script=[],
+        fail_on_call=1,
+        error=(
+            f"The provider could not take a request that names {REMOTE_HOST} and "
+            f"{REMOTE_URL}/a2a, and gave up."
+        ),
+    )
+    made = make_a2a_app(
+        model,
+        {},
+        saved={"helper": {"url": REMOTE_URL}},
+        a2a_agent_hosts=[f"{REMOTE_HOST}:9784"],
+    )
+
+    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+        seen = Seen(client, sse_events)
+        failed = seen.stream("/threads/x-failed/runs/unattended", {"message": "This one fails."})
+        assert failed[-1][0] == "error"
+        rows = Seen(client, sse_events)
+        statuses = index_routes(rows, "x-failed")
+        row = rows.call("GET", "/threads/x-failed").json()
+
+    assert statuses == {"x-failed": "failed"}
+    assert "could not take a request that names" in row["error"]["message"]
+    # The run's reader was given the host by itself, as a console run gives every text, and
+    # not the whole address.
+    assert holds_host(failed[-1][1]["message"], REMOTE_HOST)
+    no_address(seen.texts, 9784)
+    # The list's rows hold neither.
+    no_host(rows.texts, REMOTE_HOST)
+    no_address(rows.texts, 9784)
+    no_host(logged(caplog), REMOTE_HOST)
+    no_address(logged(caplog), 9784)
