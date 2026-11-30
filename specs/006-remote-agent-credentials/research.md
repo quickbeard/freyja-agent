@@ -59,7 +59,7 @@ A saved agent whose address is no longer accepted at a start becomes one more re
 
 **Decision**: a new module, `delegates/agent_transport.py`, holds the transport for remote agents. `default_transport` (`a2a_agents.py:76`, *verified*) uses it for every agent at a remote address.
 
-- **The transport**: `AgentTransport` is a subclass of `httpx.AsyncHTTPTransport` that replaces its connection pool with `httpcore.AsyncConnectionPool(ssl_context=..., network_backend=CheckedBackend(httpcore.AnyIOBackend()))`.
+- **The transport**: `CheckedTransport` is a subclass of `httpx.AsyncHTTPTransport` that replaces its connection pool with `httpcore.AsyncConnectionPool(ssl_context=..., network_backend=CheckedBackend(httpcore.AnyIOBackend()))`.
 - **What `CheckedBackend.connect_tcp(host, port, ...)` does**:
   1. resolves the host with `anyio.getaddrinfo`, which does not block the event loop;
   2. judges every address it gets: an IPv4-mapped, 6to4, or Teredo IPv6 address by its IPv4 part, and `0.0.0.0/8` as unspecified;
@@ -75,7 +75,7 @@ A saved agent whose address is no longer accepted at a start becomes one more re
 **Rationale**:
 - httpcore's network backend is the one public hook at the moment of connecting. `AsyncConnectionPool(network_backend=...)`, `AsyncNetworkBackend`, and `AnyIOBackend` are public.
 - `httpx.AsyncHTTPTransport` does not take a backend, so the subclass sets its `_pool` attribute. That attribute is httpx's own, not Deep Agents', so the private-import rule does not apply.
-- A test pins it: it fails if the pool of an `AgentTransport` is not the checked one, which shows an httpx upgrade that renames the attribute.
+- A test pins it: it fails if the pool of an `CheckedTransport` is not the checked one, which shows an httpx upgrade that renames the attribute.
 - **Any address forbidden refuses the whole connection.** A name that leads to a loopback address among others is exactly the trick FR-005a guards against. When none is forbidden, every address is one the deployment vouches for, so falling back to the next one when the first does not answer gives up nothing (checklist F2).
 
 **Alternatives considered**:
@@ -168,7 +168,7 @@ A token change therefore:
 ## R8. Storing a token (FR-008, FR-009)
 
 **Decision**: a token is encrypted with Fernet under `FREYJA_SECRET_KEY`, using the helpers feature 004 uses (`llm/secrets.py`, `encrypt` and `decrypt`, *verified*). A new module, `delegates/agent_tokens.py`, holds what is the agents' own:
-- the token's rule (`TOKEN = CALLER_TOKEN`, `config.py:219`, *verified*: `[!-~]{16,4096}`, which is FR-006 exactly);
+- the token's rule, imported from `config.py`, where `CALLER_TOKEN` (`config.py:219`, *verified*: `[!-~]{16,4096}`, which is FR-006 exactly) is renamed `TOKEN` and kept under its old name as an alias;
 - the hint, the last four characters;
 - two errors with their own sentences, which name the token and not an API key:
   - `TokenSecretMissing` refuses a save with 409 `secret_not_configured`, the code the profile routes give (`api/llm.py:203-210`, *verified*);
@@ -302,7 +302,7 @@ The early return in `scrub` for text without `:` or `('` (`addresses.py:276`, *v
   - 409 `secret_not_configured`;
   - 409 `token_not_allowed` (R9);
   - 422 `invalid` for a token that breaks FR-006, and for an address that is neither local nor at an agent host, each with the rule in its message.
-- **New reasons in `agent_unusable` and `AgentCheck`**: `credential_missing`, `card_needs_credential`, `certificate`, `host_forbidden`, `name_unresolved`, `credential_is_callers`.
+- **New reasons in `agent_unusable` and `AgentCheck`**: `credential_missing`, `card_needs_credential`, `credential_unreadable`, `credential_is_callers`, `certificate`, `host_forbidden`, `name_unresolved`, as contracts/agents-api.md lists them.
 
 A refusal of a request that carried a token never repeats it:
 - the request models keep `hide_input_in_errors`, and a token is a `SecretStr` from the moment it is read;

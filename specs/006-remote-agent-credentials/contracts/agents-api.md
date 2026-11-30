@@ -23,7 +23,7 @@ No route is added, and none is removed. Every route keeps:
 | Field | Added | Rules |
 |---|---|---|
 | `url` | rule changed | As above. |
-| `token` | yes | Left out: the stored token is kept, unless `url` changes the scheme, the host, or the port, which discards it (FR-011). A string: replaces it. `null`: removes it. |
+| `token` | yes | Left out: the stored token is kept, unless `url` changes the scheme, the host, or the port, which discards it (FR-011). Such a change is refused with 409 `agent_unusable`, reason `credential_missing`, when the card at the new address asks for a bearer token. A string: replaces it. `null`: removes it. |
 
 - A request that changes only the token is a change: it moves `version`, and must name the current one (005 FR-012).
 - It gives up no task (FR-010).

@@ -135,7 +135,7 @@ src/freyja_agent/
 │                              #   token; Settings checks each environment agent's address,
 │                              #   user name, and token against the hosts and the callers (R2, R9)
 ├── delegates/
-│   ├── agent_transport.py     # NEW: CheckedBackend and ForbiddenDestination; AgentTransport
+│   ├── agent_transport.py     # NEW: CheckedBackend and ForbiddenDestination; CheckedTransport
 │   │                          #   with the checked pool; the machine's TLS context (R3, R4)
 │   ├── agent_tokens.py        # NEW: the token rule, the hint, encrypt and decrypt with the
 │   │                          #   agents' own errors and sentences, the comparison with
@@ -145,7 +145,7 @@ src/freyja_agent/
 │   │                          #   chain (R10)
 │   ├── a2a_agents.py          # AgentLink gains token, credential, problem, refused; the
 │   │                          #   BearerToken interceptor and the origin hook (R6);
-│   │                          #   default_transport picks AgentTransport for a remote
+│   │                          #   default_transport picks CheckedTransport for a remote
 │   │                          #   address; describe cleans tokens and bare hosts; progress
 │   │                          #   cleaned before the cut; _poll stops at a refusal (R10, R11)
 │   ├── a2a_tools.py           # replies and outcomes cleaned of tokens; a refusal on a
@@ -240,9 +240,9 @@ Each phase is one pull request and leaves the suite passing and the README and `
 
 | Phase | What it builds | Stories | Shown working by |
 |---|---|---|---|
-| 1 | Where an agent may be, and the connection: `FREYJA_A2A_AGENT_HOSTS`; remote addresses for environment and saved agents, their destination, and `host_not_allowed`; `CheckedBackend` and the machine's trust for every agent; bare-host removal (FR-023), so that no remote host leaks from the first phase that accepts one; the proofs of a remote host in the address, thread-index, and telemetry tests. No token yet: a card that asks for one is refused, as before. | 1 (without the token), and the host part of 4 | Section 1 of the quickstart with an agent whose card asks for no credential; `test_agent_hosts.py`, `test_agent_transport.py` |
-| 2 | Environment agents' tokens and when a token is sent: the entry's `token` and its rules, the comparison with callers' tokens; `card_credential`; the interceptor and the origin hook; the scrubber's agents' group, with replies, progress (before the cut), reasons, console runs, and the list of threads cleaned; the new proof of no token. | 1, and 2 apart from refusals | Sections 1 and 2.2, 2.3; `test_agent_credentials.py`, `test_agent_tokens_nowhere.py` |
-| 3 | Refusals: `failure_code` and every new reason; error results; the link's `refused` and the worker; the warnings and log lines of FR-019 and FR-027. | 2 | Section 2.1; `test_agent_refusals.py` |
+| 1 | Where an agent may be, and the connection: `FREYJA_A2A_AGENT_HOSTS`; remote addresses for environment and saved agents, their destination, and `host_not_allowed`; `CheckedBackend` and the machine's trust for every agent; bare-host removal (FR-023), so that no remote host leaks from the first phase that accepts one; the proofs of a remote host in the address, thread-index, and telemetry tests. No token yet: a card that asks for one is refused, as before. | 1 (without the token), and the host part of 4 | A start with agent hosts set, and the refusals of a host not listed, by hand (the stand-in's `--host` arrives in phase 2); `test_agent_hosts.py`, `test_agent_transport.py` |
+| 2 | Environment agents' tokens and when a token is sent: the entry's `token` and its rules, the comparison with callers' tokens; `card_credential`; the interceptor and the origin hook; the scrubber's agents' group, with replies, progress (before the cut), reasons, console runs, and the list of threads cleaned; the warning of FR-019 for an environment agent; the new proof of no token. | 1, and 2 apart from refusals | Sections 1 and 2.2, 2.3; `test_agent_credentials.py`, `test_agent_tokens_nowhere.py` |
+| 3 | Refusals: `failure_code` and every new reason; error results; the link's `refused` and the worker; the log lines of FR-027. | 2 | Section 2.1; `test_agent_refusals.py` |
 | 4 | Saved agents' tokens: migration 3, the store's transitions, the routes and their refusals, the 005 contract's additions, the console's form, card, and confirmations, and the end-to-end spec. | 3 | Section 3; `test_agent_tokens_api.py`, `web/e2e/agents-token.spec.ts` |
 | 5 | The quickstart walked by hand and corrected; the proofs run over every route and sink with both kinds of agent; `README.md`, `docs/agents.md`, the `AGENTS.md` files, and the 003 contract read against the code. | 4, and all | Every section of the quickstart |
 
@@ -273,7 +273,7 @@ Why this order:
 | FR-026 | `test_threads_other_origins.py` and `test_agents_api.py` (unchanged routes, new fields) |
 | FR-027 | `test_agent_tokens_api.py`, `test_agent_refusals.py` (log lines) |
 | FR-028 | the existing suite, changed only as research R18 lists |
-| FR-029 | all of the above; `agents-token.spec.ts` for User Story 3's console part |
+| FR-029 | all of the above; `agents-token.spec.ts` for the console's part of every user story: an environment agent's card (User Story 1), the token's indications and the reasons (User Story 2), the form and its confirmations (User Story 3), and no token beyond its hint on the page (User Story 4) |
 
 ## Complexity Tracking
 
@@ -291,7 +291,37 @@ None. The Constitution Check passed without deviations before research and after
 Two statements of the spec are brought in line in the same request:
 
 - **FR-016's list of reasons** gains "the agent's host name could not be resolved". User Story 4, scenario 5, asks that a failure to reach a remote agent, such as a name that cannot be resolved, be reported in the service's own words with its kind. That needs a reason of its own (R10).
-- **SC-012** says the service presents a refused token "zero more times" until one of FR-017's events. The flag that holds it is per instance, as the worker is, so another instance that never met the refusal presents the token once, as an instance just started does. SC-012 now says "on that instance". Storing the flag would need a row for environment agents, which have none (R10).
+- **SC-012** says the service presents a refused token "zero more times" until one of FR-017's events. The flag that holds it is per instance, as the worker is, so another instance that never met the refusal presents the token once, as an instance just started does. SC-012 now says that the instance that met the refusal presents the token zero more times, and that another instance that has not met it presents it at most once. Storing the flag would need a row for environment agents, which have none (R10).
+
+## Analysis (2026-11-30)
+
+`/speckit-analyze` cross-checked the spec, this plan, and the tasks. A reader that had written none of them made the check.
+- **Result**: 44 requirements, all covered by at least one task, and 91 tasks. No finding against the constitution.
+- **Findings**: 2 high, 5 medium, and 13 low.
+- **Resolution**: each was resolved in the documents, in the tasks' pull request, apart from F17, which needs no change. None was asked of the owner.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| F1 | High | User Story 3, scenario 13, said a move without a token leaves the agent with none at its new address. A move reads the new card and refuses an agent that cannot be used, so when that card asks for a bearer token, the move is refused. The quickstart expected the opposite. | FR-011 and the scenario say the move is refused there. The contract, T063, and quickstart section 3 say so too. |
+| F2 | Medium | Quickstart section 3 moved the agent to a port where nothing listened. | A second stand-in on that port, and a step that moves with the token typed. |
+| F3 | High | FR-029 asks for an end-to-end test of the console's part of every user story. The map and T074 covered User Story 3 only. | T074 and the map cover all four stories' console parts. |
+| F4 | Medium | Request 2 sends environment agents' tokens over remote `http`, but the warning of FR-019 came only in request 3. | The warning moves to request 2 (T039, tested in T028). Phase 2's and 3's rows say so. |
+| F5 | Medium | `AgentTransport` is already a type alias in `a2a_agents.py:73`. | The new class is `CheckedTransport` in research R3, this plan, and the tasks. |
+| F6 | Medium | The tasks' table gave request 4 as T061 to T083. | T061 to T079. |
+| F7 | Low | "T008 pins" the pool: the test is T005. | Corrected. |
+| F8 | Low | R13's list of new reasons lacked `credential_unreadable`. | R13 lists the contract's seven. |
+| F9 | Low | T056, in request 3, would add two reasons that only request 4 builds. | T056 names its six. `credential_unreadable` and `credential_is_callers` come with T070. |
+| F10 | Low | This plan's correction quoted SC-012's wording loosely. | It gives the wording SC-012 has. |
+| F11 | Medium | T046, T060, and T078 walked the quickstart without the standing rules' check instance and ports. | Each says "on a check instance by the standing rules". |
+| F12 | Low | Phase 1's row said it is shown by quickstart section 1, which needs the stand-in's `--host` from phase 2. | The row names the hand checks request 1 can make. |
+| F13 | Low | Where the token's rule lives was said three ways. | `config.py` holds `TOKEN`, and `agent_tokens.py` imports it (R8, T035). |
+| F14 | Low | The map named "no proxy" (FR-025), and no task asserted it. | T028 sets `HTTPS_PROXY` and `HTTP_PROXY`. |
+| F15 | Low | "Bearer or another kind, as alternatives" had no case. | T027 has it. |
+| F16 | Low | SC-010's two minutes were measured by no task. | T078 times the walk and records it. |
+| F17 | Low | FR-003 and FR-028 both say that nothing configured changes nothing. | No change: FR-003 already defers to FR-028's exceptions. |
+| F18 | Low | Two scenarios still said "allowed host". | "Agent host". |
+| F19 | Low | T021 checks what T019 and T020 edit, so it could not run beside them. `agent_registry.py`'s list lacked T017. | T021 after both. T017 is listed. |
+| F20 | Low | The data model said every transition of a token moves its version, including one found when a link is made. | That one moves nothing. |
 
 ## What is asked of the owner
 

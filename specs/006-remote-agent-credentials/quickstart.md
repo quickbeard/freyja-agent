@@ -92,24 +92,27 @@ uv run python -m tests.a2a_stub --http 9998 --host "$HOST_IP" --token sk-recogni
 5. Change the token back.
 
    **Expected**: hand-offs work again.
-6. Change the address's port to `9999`.
+6. Start a second stand-in, `uv run python -m tests.a2a_stub --http 9999 --host "$HOST_IP" --token sk-recognizable-key-0001`, and change the address's port to `9999`.
 
    **Expected**: the address is refused as not at an agent host, and nothing changes.
-7. Add `9999` to the agent hosts, restart, and move the agent there without typing a token.
+7. Add `$HOST_IP:9999` to the agent hosts, restart, and move the agent there without typing a token.
 
    **Expected**:
    - The confirmation says the stored token will be discarded.
-   - Once confirmed, the card shows no token, and the agent asks for one it does not have.
-8. Restart the service.
+   - Once confirmed, the move is refused: the agent asks for a bearer token and none would be configured. Nothing changes.
+8. Move it again, typing `sk-recognizable-key-0001`.
+
+   **Expected**: the move is saved, and the card shows "Token ends in 0001".
+9. Restart the service.
 
    **Expected**: the agent and its token, or the lack of one, are as they were.
-9. Stop the service, change `FREYJA_SECRET_KEY`, and start it.
+10. Stop the service, change `FREYJA_SECRET_KEY`, and start it.
 
    **Expected**:
    - It starts.
    - The agent is unreachable with the reason that its stored token cannot be read.
    - The form offers to enter it again.
-10. Remove the token from the form.
+11. Remove the token from the form.
 
     **Expected**: the confirmation says an agent that asks for a token cannot be used without one.
 
