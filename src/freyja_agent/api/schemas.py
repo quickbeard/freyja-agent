@@ -272,6 +272,11 @@ class Agent(BaseModel):
     pending_tasks: Annotated[int, Field(ge=0)]
     created_at: datetime | None
     updated_at: datetime | None
+    # Feature 006 (FR-020, FR-022): the last four characters of the agent's token, or None
+    # when it has none; and what its card asked for at the last reading, or None before one.
+    # A token with ``credential`` ``none`` is not used.
+    token_hint: Annotated[str | None, Field(max_length=4)] = None
+    credential: Literal["none", "bearer", "other"] | None = None
 
 
 def _agent_name(value: str) -> str:
@@ -396,6 +401,7 @@ class AgentCheck(BaseModel):
             "redirect",
             "too_large",
             "auth_required",
+            "credential_missing",
             "no_text",
             "no_interface",
         ]

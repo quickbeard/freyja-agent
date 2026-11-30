@@ -28,8 +28,9 @@ from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from a2a.client import Client, ClientConfig, ClientFactory
+from a2a.client import Client, ClientCallContext, ClientCallInterceptor, ClientConfig, ClientFactory
 from a2a.client.errors import A2AClientTimeoutError
+from a2a.client.interceptors import AfterArgs, BeforeArgs
 from a2a.types import (
     AgentCard,
     CancelTaskRequest,
@@ -44,10 +45,11 @@ from a2a.types import (
     TaskStatusUpdateEvent,
 )
 from a2a.utils.constants import PROTOCOL_VERSION_CURRENT, VERSION_HEADER
+from pydantic import SecretStr
 
 from freyja_agent.config import A2aAgentConfig, is_remote
 from freyja_agent.delegates.addresses import ADDRESS as ADDRESS
-from freyja_agent.delegates.addresses import SCRUBBER
+from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
 
 # The card classes and checks live in ``agent_cards`` since feature 005 and are imported back
 # so that everything that took them from here still finds them.
@@ -56,6 +58,8 @@ from freyja_agent.delegates.agent_cards import AgentCardSummary as AgentCardSumm
 from freyja_agent.delegates.agent_cards import (
     CardError,
     CardProblem,
+    Credential,
+    card_credential,
     card_details,
     read_card,
 )
@@ -115,6 +119,36 @@ def pinned_card(card: AgentCard, configured_url: str) -> AgentCard:
     return pinned
 
 
+class CredentialElsewhereError(httpx.RequestError):
+    """A request that carried a credential to another place than its agent's address. It
+    was not sent (feature 006, FR-014). The message names neither the place nor the token."""
+
+
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    scheme = url.scheme.lower()
+    return scheme, url.host.lower(), url.port or _DEFAULT_PORTS.get(scheme)
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _only_to(url: str) -> Callable[[httpx.Request], Awaitable[None]]:
+    """A request hook that lets a credential go to ``url``'s scheme, host, and port, and to
+    nowhere else (feature 006, FR-014, research R6). The card's interfaces are pinned and
+    no redirect is followed already; this is what holds if either ever changed."""
+    own = _origin(httpx.URL(url))
+
+    async def check(request: httpx.Request) -> None:
+        if "authorization" in request.headers and _origin(request.url) != own:
+            raise CredentialElsewhereError(
+                "A credential was about to be sent elsewhere than its agent's address; "
+                "nothing was sent.",
+                request=request,
+            )
+
+    return check
+
+
 def agent_http_client(
     name: str, url: str, *, transport: AgentTransport, timeout: float
 ) -> httpx.AsyncClient:
@@ -122,18 +156,39 @@ def agent_http_client(
 
     It has an explicit transport, so no proxy of the environment applies to it, and it
     follows no redirect (research R13). A link has one for its whole life; a card read for
-    an address that has no link yet gets one of its own.
+    an address that has no link yet gets one of its own. No request of it carries a
+    credential to another place than ``url`` (feature 006, FR-014).
     """
     return httpx.AsyncClient(
         transport=transport(name, url),
         follow_redirects=False,
         timeout=timeout,
         headers={VERSION_HEADER: PROTOCOL_VERSION_CURRENT},
+        event_hooks={"request": [_only_to(url)]},
     )
 
 
+class BearerToken(ClientCallInterceptor):
+    """Puts an agent's token in the ``Authorization`` header of every call the SDK's client
+    makes: a message, an answer, a task's status, and a cancel (feature 006, FR-013,
+    research R6). The card is read with no call of the client, so it never carries it."""
+
+    def __init__(self, token: SecretStr) -> None:
+        self._token = token
+
+    async def before(self, args: BeforeArgs) -> None:
+        context = args.context or ClientCallContext()
+        parameters = dict(context.service_parameters or {})
+        parameters["Authorization"] = f"Bearer {self._token.get_secret_value()}"
+        context.service_parameters = parameters
+        args.context = context
+
+    async def after(self, args: AfterArgs) -> None:
+        del args  # nothing to do once a call returned
+
+
 async def read_card_at(
-    name: str, url: str, *, transport: AgentTransport, limit: float
+    name: str, url: str, *, transport: AgentTransport, limit: float, has_token: bool = False
 ) -> AgentCard:
     """Read the card at an address no link exists for, with a client made for the read.
 
@@ -142,7 +197,7 @@ async def read_card_at(
     """
     http = agent_http_client(name, url, transport=transport, timeout=limit)
     try:
-        return await read_card(http, url, limit=limit)
+        return await read_card(http, url, limit=limit, has_token=has_token)
     finally:
         await http.aclose()
 
@@ -173,6 +228,10 @@ class AgentLink:
     ) -> None:
         self.name = name
         self.config = config
+        # The token this link presents when the agent's card asks for one (feature 006).
+        self.token: SecretStr | None = config.token
+        # What the card asked for at the last reading (FR-022); None before one.
+        self.credential: Credential | None = None
         self.source: Source = source
         self.agent_id = agent_id
         self.address_version = address_version
@@ -225,11 +284,12 @@ class AgentLink:
         """Text a library or the agent wrote, before it goes into a sentence of the
         service's: without known addresses, and without a remote agent's host by itself
         (feature 006, FR-023)."""
-        return SCRUBBER.scrub_hosts(text)
+        return scrub_about_agents(text)
 
     def describe(self, text: str) -> str:
         """Text about this agent that is safe to log, to raise, and to store (005 FR-028)."""
-        return SCRUBBER.scrub_hosts(text)[:ERROR_TEXT_LIMIT]
+        # Tokens and addresses go before the cut, so no part of either is kept (FR-021).
+        return scrub_about_agents(text)[:ERROR_TEXT_LIMIT]
 
     def mark(self, reachable: bool, error: str | None = None) -> None:
         """Record the outcome of the most recent attempt to use the agent.
@@ -257,9 +317,26 @@ class AgentLink:
         so that ``connect`` raises its own error outside the handling of this one."""
         try:
             if card is None:
-                card = await read_card(self._http, self.config.url, limit=left)
+                card = await read_card(
+                    self._http, self.config.url, limit=left, has_token=self.token is not None
+                )
+            # What the card asks for is decided at every reading (FR-015), also of a card a
+            # caller handed over, and the token is given to the client only when it asks.
+            credential = card_credential(card)
+            # What the card asks for is known from this reading, also when it cannot be used.
+            self.credential = credential
+            if credential == "other":
+                return CardProblem.of("auth_required")
+            interceptors: list[ClientCallInterceptor] = []
+            if credential == "bearer":
+                if self.token is None:
+                    return CardProblem.of("credential_missing")
+                interceptors.append(BearerToken(self.token))
             config = ClientConfig(httpx_client=self._http, streaming=card.capabilities.streaming)
-            return card, ClientFactory(config).create(pinned_card(card, self.config.url))
+            client = ClientFactory(config).create(
+                pinned_card(card, self.config.url), interceptors=interceptors
+            )
+            return card, client
         except CardError as error:
             return error.problem
         except Exception:
@@ -314,7 +391,7 @@ class AgentLink:
             self.streaming = card.capabilities.streaming
             self.connected = True
             self._note(True)
-            details = card_details(card, SCRUBBER.scrub_hosts)
+            details = card_details(card, scrub_about_agents)
             self.last_read = details
             if self.source == "environment":
                 # A saved agent's details are the kept ones, and change only by an operator's
@@ -476,7 +553,9 @@ def kept_progress(text: str) -> str | None:
     nothing here today; it is dropped all the same, as the spec says, should a message ever
     come from elsewhere.
     """
-    text = text.replace("\x00", "")
+    # An agent's token goes before the cut, so that no part of it is kept (006 FR-021);
+    # nothing else of the agent's words is searched.
+    text = TOKENS.scrub(text.replace("\x00", ""))
     text = text.encode("utf-8", "surrogatepass").decode("utf-8", "ignore")[:PROGRESS_LIMIT]
     return text if text.strip() else None
 
@@ -700,6 +779,10 @@ def malformed(outcome: SendOutcome) -> str | None:
             return f"its {name} is longer than {ID_LIMIT} characters"
         if _unsafe(value):
             return f"its {name} holds a control character or a line break"
+        if TOKENS.scrub(value) != value:
+            # An id is written into the thread as it is, so one that holds a token is
+            # unusable (feature 006, FR-021).
+            return f"its {name} holds a token"
     return None
 
 

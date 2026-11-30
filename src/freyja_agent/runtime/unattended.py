@@ -45,7 +45,7 @@ from sse_starlette import ServerSentEvent
 
 from freyja_agent.agent.caller_files import FILES_KEY
 from freyja_agent.agent.context import HOPS_KEY
-from freyja_agent.delegates.addresses import SCRUBBER
+from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
 from freyja_agent.runtime.received_tasks import LOCAL
 from freyja_agent.runtime.thread_index import INDEX_WRITE_SECONDS
 
@@ -469,7 +469,7 @@ class UnattendedRuns:
             data = _data(event)
             message = data.get("message")
             if isinstance(message, str):
-                message = SCRUBBER.scrub_hosts(message)
+                message = scrub_about_agents(message)
             await self._note(run, "failed", data.get("code"), message)
         return event
 
@@ -520,7 +520,7 @@ def _scrubbed(event: ServerSentEvent) -> ServerSentEvent:
     try:
         value = json.loads(data)
     except ValueError:
-        cleaned = SCRUBBER.scrub(data)
+        cleaned = TOKENS.scrub(SCRUBBER.scrub(data))
     else:
         scrubbed = _scrub_texts(value)
         cleaned = data if scrubbed == value else json.dumps(scrubbed)
@@ -534,11 +534,13 @@ def _scrubbed(event: ServerSentEvent) -> ServerSentEvent:
 def _scrub_texts(value: Any) -> Any:
     """``value`` with every text in it, keys included, cleaned of agents' addresses."""
     if isinstance(value, str):
-        return SCRUBBER.scrub(value)
+        return TOKENS.scrub(SCRUBBER.scrub(value))
     if isinstance(value, list):
         return [_scrub_texts(item) for item in value]
     if isinstance(value, dict):
-        return {SCRUBBER.scrub(key): _scrub_texts(item) for key, item in value.items()}
+        return {
+            TOKENS.scrub(SCRUBBER.scrub(key)): _scrub_texts(item) for key, item in value.items()
+        }
     return value
 
 

@@ -19,6 +19,7 @@ takes effect on restart.
 |---|---|---|
 | `url` | yes | Where the agent runs: on this machine, or, since feature 006, at a host and port `FREYJA_A2A_AGENT_HOSTS` lists. Freyja reads the card from `<url>/.well-known/agent-card.json` and sends every request to this scheme, host, and port. |
 | `read_only` | no, default `false` | `true`: hand-offs, answers, and cancels to this agent run without approval. `false`: every one of them pauses for a decision. |
+| `token` | no | Feature 006. The bearer token Freyja presents to the agent, in the `Authorization` header of every request after the card, and only when the card asks for a bearer token. Never sent with the request for the card. |
 
 The name is shown in proposals, logs, and the catalog, and names the agent's two tools:
 `handoff_to_<name>` and `cancel_<name>_task`.
@@ -33,6 +34,8 @@ and never repeating its value:
   literal (`127.0.0.0/8`, `::1`, or an IPv4-mapped form of a loopback address), nor, with its
   port, an entry of `FREYJA_A2A_AGENT_HOSTS` (feature 006);
 - `url` is on another machine and carries a user name or a password (feature 006);
+- `token` (feature 006) is empty, is not 16 to 4,096 visible ASCII characters, equals the token of
+  a caller in force, or is given while `url` carries a user name or a password;
 - the entry has a field not listed above.
 
 Refused while agents start, with an error beginning `Agent '<name>'`, and the service does not

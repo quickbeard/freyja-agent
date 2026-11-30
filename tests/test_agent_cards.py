@@ -194,9 +194,9 @@ async def test_a_compressed_card_is_not_decoded() -> None:
     ("card", "code", "sentence"),
     [
         (
-            stub_card("stub", security=True),
+            stub_card("stub", security=True, security_kind="api_key"),
             "auth_required",
-            "The agent's card requires authentication, which is out of scope.",
+            "The agent asks for a kind of credential Freyja does not have.",
         ),
         (
             stub_card("stub", input_modes=("image/png",)),
@@ -252,7 +252,8 @@ async def test_whatever_the_read_meets_is_one_of_the_nine(error: Exception, code
 
 
 def test_no_sentence_holds_an_address_or_anything_an_agent_said() -> None:
-    assert len(SENTENCES) == 9
+    # Nine since feature 005, and feature 006's `credential_missing`.
+    assert len(SENTENCES) == 10
     for code in SENTENCES:
         message = CardProblem.of(code, seconds=20).message
         assert message.endswith(".")
@@ -363,7 +364,8 @@ def test_a_very_long_text_is_cut_without_being_cleaned_whole() -> None:
     began = time.monotonic()
     kept = card_details(stub_card("stub", description=description), scrub)
     assert time.monotonic() - began < 2
-    assert max(scrubbed) <= 2000 + 2100
+    # Since feature 006: the kept length and room for the longest token, encoded (FR-021).
+    assert max(scrubbed) <= 2000 + 3 * 4096
     assert len(kept.description) == 2000
     assert "8101" not in kept.description
     assert kept.cut is True

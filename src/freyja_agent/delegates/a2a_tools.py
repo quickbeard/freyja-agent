@@ -69,6 +69,7 @@ from freyja_agent.delegates.a2a_agents import (
     send_message,
     state_name,
 )
+from freyja_agent.delegates.addresses import TOKENS
 from freyja_agent.delegates.agent_cards import SENTENCES, CardError
 from freyja_agent.delegates.mcp_tools import DelegateTool
 from freyja_agent.runtime.agent_tasks import (
@@ -280,7 +281,9 @@ def a2a_result_text(source: Task | Message | None) -> str:
             status = "\n".join(part_text(part) for part in source.status.message.parts)
             if status and (not parts or status != parts[-1]):
                 parts.append(status)
-    return "\n\n".join(part for part in parts if part)
+    # An agent's token is taken out of its reply (006 FR-021); its address is not searched for,
+    # as its own words are not (005 FR-028).
+    return TOKENS.scrub("\n\n".join(part for part in parts if part))
 
 
 def _context_part(context: str) -> Part:
@@ -605,7 +608,10 @@ def _handoff_coroutine(send: _Send) -> Any:
         writer = _progress_writer()
 
         def on_progress(task: str, state: str, text: str) -> None:
-            writer({"agent": link.name, "task_id": task, "state": state, "text": text})
+            # The agent's words, without a token (006 FR-021).
+            writer(
+                {"agent": link.name, "task_id": task, "state": state, "text": TOKENS.scrub(text)}
+            )
 
         outcome = await send_message(link, a2a_message, on_progress, clock=store.now, limit=limit)
         result, ok = await _record(link, store, thread_id, message, outcome, before)

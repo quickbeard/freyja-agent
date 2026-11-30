@@ -90,6 +90,41 @@ FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443"}}'
 - `FREYJA_A2A_AGENT_HOSTS` is not `FREYJA_ALLOWED_HOSTS`, which lists the names the service
   itself answers to.
 
+## An agent's token
+
+An agent that asks for a credential on its card is used when the card asks for a bearer
+token and Freyja has one for it. An environment agent's token is its entry's `token`:
+
+```bash
+FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443", "token": "<16 to 4096 visible ASCII characters>"}}'
+```
+
+- **When it is sent.** The card is read without the token. What the card asks for is read
+  from its requirements and every skill's: no credential, a bearer token, or another kind.
+  Only when it asks for a bearer token is the token sent, as `Authorization: Bearer <token>`,
+  on every request after the card: a hand-off, an answer, a cancel, and a task's status.
+  An agent whose card asks for no credential is sent none, whatever is configured.
+- **Where it is sent.** Only to the scheme, host, and port of the agent's `url`: never to an
+  address the card names, never to where a redirect points, which is not followed, and
+  never to another agent.
+- **What cannot be used.** A card that asks for a bearer token while no token is configured
+  is refused with `credential_missing`: "The agent asks for a bearer token, and none is
+  configured for it." A card that asks for any other kind of credential, or a bearer token
+  together with another, is refused with `auth_required`: "The agent asks for a kind of
+  credential Freyja does not have." A card that describes a credential and requires none is
+  used as one that asks for nothing.
+- **Where it never appears.** Nowhere but its last four characters, in `token_hint` of
+  `GET /agents`: in no other answer, stream, thread, task's progress, list of threads,
+  telemetry, or log line. An agent's reply, progress, or error that repeats its token has it
+  replaced by `[agent token]`. `GET /agents` also gives `credential`, what the card asked
+  for at the last reading; a token with `credential` `none` is not used.
+- **Its rules.** 16 to 4,096 visible ASCII characters. Not the token of a caller in
+  `FREYJA_A2A_SERVER_CALLERS`, which would let the agent call Freyja as that caller. Not on
+  an address that carries a user name or a password. An entry that breaks one stops
+  startup, naming the agent and never the token.
+- **Without encryption.** A token for an `http` address on another machine can be read by
+  anyone on the network path. The service starts, and logs a warning naming the agent.
+
 ## Hand-offs, answers, and cancels
 
 Each agent contributes two tools:
@@ -140,7 +175,7 @@ A name is in the form the environment's agents use, and an address is `http` or 
 - 422 and the field's error when a value breaks a rule, never repeating the value;
 - 409 `name_taken` when another agent or a tool server has the name, or when another tool has the name of one of the agent's two tools, and `address_taken` when another agent is at the address, however this machine is written, also an agent named in the environment whose address carries a user name, a query, or a fragment;
 - 409 `agent_limit` when twenty agents are saved, and `check_busy` while four card reads are under way on the instance;
-- 409 `agent_unusable` when the card cannot be used, with `reason` and the service's own sentence: nothing answered, no answer in time, no card, a card that cannot be read, a redirect, a card larger than one megabyte, or a card that requires authentication, accepts no text, or offers no JSON-RPC interface;
+- 409 `agent_unusable` when the card cannot be used, with `reason` and the service's own sentence: nothing answered, no answer in time, no card, a card that cannot be read, a redirect, a card larger than one megabyte, a card that asks for a bearer token while none is configured (`credential_missing`) or for a kind of credential Freyja does not have (`auth_required`), or one that accepts no text, or offers no JSON-RPC interface;
 - 403 `other_origin` when a browser marks the request as made by a page of another origin.
 
 Every route of the Agents section answers 500 `internal` when the saved agents cannot be read or the change cannot be written; nothing is then changed, and the reason names no address.
@@ -238,7 +273,7 @@ A check is refused, and the agent is not contacted, with 409 `check_busy` while 
 
 At startup, an entry that is invalid in itself stops the service with an error that names the agent, and nothing listens: an address neither on this machine nor at an agent host, an address on another machine with a user name or a password, a name shared with a tool server, or a tool name already taken.
 
-An agent whose card cannot be used does not stop startup: a card that cannot be read within `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS` or is redirected, or one that requires authentication, accepts no text, or offers no JSON-RPC interface. The service starts, logs a warning that names the agent and the reason, and lists the agent as not reachable with that reason. The agent keeps both of its tools, and a hand-off to it becomes an error result naming it. Nothing is sent to an agent the service has read no usable card from. All agents are tried at once, so any number of agents that are down delay startup by one time limit. An agent that answers later is used without a restart: the next hand-off to it reads its card first, inside the hand-off's own time limit, and while it has a pending task the service asks for its card once in each round of watching.
+An agent whose card cannot be used does not stop startup: a card that cannot be read within `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS` or is redirected, or one that asks for a credential Freyja cannot present, accepts no text, or offers no JSON-RPC interface. The service starts, logs a warning that names the agent and the reason, and lists the agent as not reachable with that reason. The agent keeps both of its tools, and a hand-off to it becomes an error result naming it. Nothing is sent to an agent the service has read no usable card from. All agents are tried at once, so any number of agents that are down delay startup by one time limit. An agent that answers later is used without a restart: the next hand-off to it reads its card first, inside the hand-off's own time limit, and while it has a pending task the service asks for its card once in each round of watching.
 
 During a run, a hand-off to an agent that cannot be reached, does not acknowledge within the call limit, fails or rejects the task, asks for authentication, or replies with something malformed becomes an error result naming the agent; the run goes on, and a warning names the agent. A reply is malformed when a task it names has an empty id or conversation id, or when any id it gives is longer than 256 characters or holds a control character or a line break; nothing from it is kept, its id included. The agent chooses its task's id, and the id is written into what the orchestrator reads line by line, so a line break in one could start a line of the agent's choosing; for the same reason the check of agent tasks writes the start of a task's message on one line, each line break shown as `⏎`. An unacknowledged hand-off's result says the agent may or may not have received it. Nothing is ever sent twice: an approval authorizes one attempt. If the service stops while a message to an agent is under way, the next run on that thread records that the agent may or may not have received it, and the message is not sent again. An agent that answers again is usable without a restart. No error result, log line, thread message, or catalog entry contains an agent's address.
 

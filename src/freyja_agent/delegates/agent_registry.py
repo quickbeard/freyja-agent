@@ -44,7 +44,7 @@ from freyja_agent.delegates.a2a_agents import (
     log_connected,
     read_card_at,
 )
-from freyja_agent.delegates.addresses import SCRUBBER
+from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
 from freyja_agent.delegates.agent_cards import AgentCardSummary, CardError, cleaned
 from freyja_agent.runtime.saved_agents import SavedAgentRecord, SavedAgentStore
 
@@ -191,6 +191,15 @@ class AgentRegistry:
         whose tool name is taken, before anything is contacted. A card that cannot be read or
         used stops nothing: the agent is warned about and tried again when it is needed.
         """
+        # Every environment agent's token is taken out of everything from now on (feature
+        # 006, FR-021), and one that would go where others on the path can read it is said.
+        TOKENS.add(
+            (config.token.get_secret_value() for config in self._configs.values() if config.token),
+            group="agents",
+        )
+        for name, config in self._configs.items():
+            if config.token is not None and _in_clear(config.url):
+                _warn_in_clear(name)
         problems = [
             # Settings judge an entry against the agent hosts when they are read; an entry
             # handed over another way is judged here too (feature 006, FR-004).
@@ -339,7 +348,7 @@ class AgentRegistry:
         # (FR-028).
         for link in links:
             if link.card is not None:
-                link.card = cleaned(link.card, SCRUBBER.scrub_hosts)
+                link.card = cleaned(link.card, scrub_about_agents)
         return AgentSet(
             revision=revision,
             links=tuple(links),
@@ -436,6 +445,21 @@ class AgentRegistry:
             links.update(held.links)
         self._holders.clear()
         await self._close(links)
+
+
+def _in_clear(url: str) -> bool:
+    """Whether a token sent to ``url`` crosses a network unencrypted (feature 006, FR-019):
+    a remote address whose scheme is ``http``."""
+    return is_remote(url) and urlsplit(url).scheme.lower() == "http"
+
+
+def _warn_in_clear(name: str) -> None:
+    """The warning of FR-019, naming the agent and holding neither its address nor its token."""
+    logger.warning(
+        "Agent %s: its token is sent to an address on another machine without encryption, "
+        "where others on the network path can read it",
+        name,
+    )
 
 
 def _warn_unusable(link: AgentLink, error: CardError) -> None:

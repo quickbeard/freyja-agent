@@ -499,6 +499,11 @@ def broken(code: str) -> StubAgent:
         "redirect": lambda: make_stub("helper", redirect_card_to=f"{DESK_URL}/elsewhere"),
         "too_large": lambda: make_stub("helper", card_body=saying().encode() * 20000),
         "auth_required": lambda: make_stub(
+            "helper",
+            card=stub_card("helper", security=True, security_kind="api_key", description=saying()),
+        ),
+        # Feature 006: a card that asks for a bearer token, and none is configured.
+        "credential_missing": lambda: make_stub(
             "helper", card=stub_card("helper", security=True, description=saying())
         ),
         "no_text": lambda: make_stub(
@@ -587,7 +592,8 @@ def test_an_address_is_in_nothing_a_check_returns_or_logs(
         listed = client.get("/agents")
         answers.append(listed.json())
 
-    assert len(results) == 14 and len(refusals) == 5
+    # One more since feature 006: a check that finds `credential_missing`.
+    assert len(results) == 15 and len(refusals) == 5
     # A check's answer holds no address at all, and neither does a refusal.
     no_address(results, *CHECK_PORTS)
     no_address(refusals, *CHECK_PORTS)
@@ -604,7 +610,7 @@ def test_an_address_is_in_nothing_a_check_returns_or_logs(
     # Every log record at every level, with its arguments and its traceback.
     logged = [record.getMessage() for record in caplog.records]
     logged += [caplog.handler.format(record) for record in caplog.records]
-    assert sum("Agent checked: helper" in line for line in logged) == 2 * 11
+    assert sum("Agent checked: helper" in line for line in logged) == 2 * 12
     assert sum("Agent checked: desk" in line for line in logged) == 2 * 3
     no_address(logged, *CHECK_PORTS)
 

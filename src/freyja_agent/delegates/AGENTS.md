@@ -24,9 +24,17 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
 
 - `agent_cards.py` reads an agent's card under one time limit and one size limit and says
   in the service's own
-  sentence why a card cannot be used (`read_card`, `CardError`, the nine `CardProblem`
-  codes), and cuts and cleans what a card says of its agent into the details that are kept
+  sentence why a card cannot be used (`read_card`, `CardError`, the `CardProblem`
+  codes), says what a card asks of a caller, no credential, a bearer token, or another kind
+  (`card_credential`, feature 006), and cuts and cleans what a card says of its agent into the details that are kept
   and shown (`card_details`, `cleaned`).
+
+- `agent_tokens.py` is an agent's token (feature 006): its rule (`TOKEN`, from the settings module),
+  the last four characters that may be shown (`token_hint`), and whether it is a caller's
+  (`equals_a_callers`). A link presents its token through the SDK's per-call hook
+  (`BearerToken` in `a2a_agents.py`) only when the card it last read asks for a bearer
+  token, and its client refuses to carry a credential to another place than the agent's
+  address (`CredentialElsewhereError`).
 
 - `agent_transport.py` is where a connection to an agent may go (feature 006): the
   transport of an agent at a remote address (`CheckedTransport`), whose connection pool
@@ -38,7 +46,10 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
 - `addresses.py` is the process's one address
   scrubber (`SCRUBBER`): it is told every agent address the process is given, takes each
   out of text in every form it can be written in, its path included, and cleans every log
-  record through a record factory installed at startup.
+  record through a record factory installed at startup. `TOKENS` is the process's one token
+  scrubber, in two groups that never erase each other: the callers' (feature 009) and the
+  agents' (feature 006). `scrub_about_agents` is what text about an agent goes through:
+  addresses, a remote host by itself, and tokens.
 
 - `agent_registry.py` is the
   `AgentRegistry`, which holds the instance's `AgentSet`: the links in use, of environment

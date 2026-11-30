@@ -336,6 +336,19 @@ components:
         pending_tasks: { type: integer, minimum: 0, description: Tasks pending for the agent, on every thread. }
         created_at: { type: [string, "null"], format: date-time, description: Null for an environment agent. }
         updated_at: { type: [string, "null"], format: date-time, description: Null for an environment agent. }
+        token_hint:
+          type: [string, "null"]
+          maxLength: 4
+          description: >
+            Added by feature 006. The last four characters of the agent's token, or null when
+            it has none, for an environment agent too. Nothing else of a token is returned.
+        credential:
+          type: [string, "null"]
+          enum: [none, bearer, other, null]
+          description: >
+            Added by feature 006. What the agent's card asked for at the last reading: no
+            credential, a bearer token, or another kind. Null before a reading. A token with
+            `none` is not used.
     AgentsMode:
       type: object
       additionalProperties: false
@@ -394,7 +407,11 @@ components:
         usable: { type: boolean }
         reason:
           type: [string, "null"]
-          enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, no_text, no_interface, null]
+          enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, null]
+          description: >
+            Added by feature 006: `credential_missing`, a card that asks for a bearer token
+            while none is configured. `auth_required` now means a card that asks for a kind of
+            credential Freyja does not have.
         message: { type: [string, "null"], description: The service's own sentence for `reason`. }
         checked_at: { type: string, format: date-time }
         recorded:
@@ -418,7 +435,8 @@ components:
             code: { type: string, const: agent_unusable }
             reason:
               type: string
-              enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, no_text, no_interface]
+              enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface]
+              description: Added by feature 006, `credential_missing`; see `AgentCheck.reason`.
             message: { type: string }
     ValidationErrors:
       type: object

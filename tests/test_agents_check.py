@@ -171,7 +171,11 @@ def break_it(app: Checked, code: str) -> None:
         "unreadable": lambda: make_stub("helper", card_body=b"this is no card"),
         "redirect": lambda: make_stub("helper", redirect_card_to="http://127.0.0.1:9612/a"),
         "too_large": lambda: make_stub("helper", card_body=b"x" * (1024 * 1024 + 1)),
-        "auth_required": lambda: make_stub("helper", card=stub_card("helper", security=True)),
+        "auth_required": lambda: make_stub(
+            "helper", card=stub_card("helper", security=True, security_kind="api_key")
+        ),
+        # Feature 006: a card that asks for a bearer token, and no token is configured.
+        "credential_missing": lambda: make_stub("helper", card=stub_card("helper", security=True)),
         "no_text": lambda: make_stub(
             "helper", card=stub_card("helper", input_modes=("image/png",))
         ),
