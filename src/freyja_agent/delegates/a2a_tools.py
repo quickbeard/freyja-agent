@@ -898,18 +898,18 @@ async def _cancel(
             "pending."
         ), False
     except A2AClientError as exc:  # the request never got an answer from the agent
-        error = link.describe(str(exc) or type(exc).__name__)
+        error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
         link.mark(False, error)
         return f"Agent '{name}' could not be reached: {error}. The task stays pending.", False
     except A2AError as exc:  # the agent answered with a refusal
         link.mark(True)
-        why = link.describe(str(exc) or type(exc).__name__)
+        why = link.describe(link.foreign(str(exc)) or type(exc).__name__)
         return (
             f"Agent '{name}' did not cancel task {task_id}: {why}. The task stays pending.",
             False,
         )
     except Exception as exc:  # unreachable or a protocol error; the task stays pending
-        error = link.describe(str(exc) or type(exc).__name__)
+        error = link.describe(link.foreign(str(exc)) or type(exc).__name__)
         link.mark(False, error)
         return f"Agent '{name}' could not be reached: {error}. The task stays pending.", False
     link.mark(True)
@@ -944,7 +944,7 @@ async def _already_ended(
     try:
         found = await link.get_task(task.task_id)
     except Exception as exc:  # the outcome is then left to the watcher
-        link.mark(False, str(exc) or type(exc).__name__)
+        link.mark(False, link.foreign(str(exc)) or type(exc).__name__)
         return (
             f"Agent '{link.name}' task {task.task_id} had already ended, so it was not canceled."
         ), True

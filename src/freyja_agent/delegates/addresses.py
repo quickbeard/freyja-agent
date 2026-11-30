@@ -16,6 +16,7 @@ same whether one address is known or two hundred, which matters because it runs 
 record and on text an agent controls.
 """
 
+import ipaddress
 import json
 import logging
 import re
@@ -76,8 +77,12 @@ _GOES_ON = re.compile(r"[A-Za-z0-9_\-~%]")
 
 def _local(host: str) -> str:
     """``host`` as it is compared: a name has no case, and may be written with a full stop
-    at its end."""
-    return host.strip("[]").rstrip(".").lower()
+    at its end; an IP address is compared in its compressed form."""
+    bare = host.strip("[]").rstrip(".").lower()
+    try:
+        return ipaddress.ip_address(bare).compressed
+    except ValueError:
+        return bare
 
 
 # Where an agent is: its port on this machine (the host is then None), or a host and a port.
@@ -148,6 +153,10 @@ class AddressScrubber:
         self._queries: dict[Place, tuple[str, ...]] = {}
         self._fragments: dict[Place, tuple[str, ...]] = {}
         self._ports: frozenset[int] = frozenset()
+        # The hosts of known remote addresses, as a whole name (feature 006, FR-023), apart
+        # from a host that is also an agent's name, which is never taken for a host.
+        self._bare: re.Pattern[str] | None = None
+        self._names: frozenset[str] = frozenset()
 
     def register(self, url: str) -> None:
         """Remember ``url`` before it is first requested, so no line about it holds it."""
@@ -164,6 +173,21 @@ class AddressScrubber:
             return
         self._unsaved.pop(url, None)
         self._saved.add(url)
+        self._rebuild()
+
+    def keep_name(self, name: str, url: str) -> None:
+        """Never take ``name`` for a host by itself when it is the host of its own agent's
+        address ``url`` (feature 006, FR-023): the name is what the service shows of the
+        agent, and the two are then one word. The host is still removed as part of an
+        address. Told only of agents that are saved or named in the environment, so an add
+        that is refused keeps no name."""
+        found = _place(url) if isinstance(url, str) else None
+        if not isinstance(name, str) or not name or found is None:
+            return
+        host = found[0][0]
+        if host is None or host != name.lower() or host in self._names:
+            return
+        self._names = self._names | {host}
         self._rebuild()
 
     def _rebuild(self) -> None:
@@ -190,6 +214,26 @@ class AddressScrubber:
             place: tuple(sorted(found, key=len, reverse=True)) for place, found in fragments.items()
         }
         self._ports = frozenset(port for _host, port in places)
+        hosts = {host for host, _port in places if host is not None} - self._names
+        # A name or an IPv4 address may be followed by a port, which goes with it, so that
+        # no port is left behind for a later pass to miss, or by a colon of prose. An IPv6
+        # address is not taken where a colon continues it.
+        names = sorted((host for host in hosts if ":" not in host), key=len, reverse=True)
+        sixes = sorted((host for host in hosts if ":" in host), key=len, reverse=True)
+        parts = []
+        if names:
+            parts.append(
+                r"(?<![A-Za-z0-9.\-])(?:"
+                + "|".join(re.escape(host) for host in names)
+                + r")(?::[0-9]{1,5}(?![0-9]))?(?![A-Za-z0-9\-]|\.[A-Za-z0-9])"
+            )
+        if sixes:
+            parts.append(
+                r"(?<![A-Za-z0-9.:\-\[])\[?(?:"
+                + "|".join(re.escape(host) for host in sixes)
+                + r")\]?(?![A-Za-z0-9\-:]|\.[A-Za-z0-9])"
+            )
+        self._bare = re.compile("|".join(parts), re.IGNORECASE) if parts else None
 
     @property
     def empty(self) -> bool:
@@ -278,6 +322,14 @@ class AddressScrubber:
         text = _URL.sub(self._url, text)
         text = _PAIR.sub(self._pair, text)
         return _HOST_AND_PORT.sub(self._host_and_port, text)
+
+    def scrub_hosts(self, text: str) -> str:
+        """``text`` without known addresses, as ``scrub`` gives it, and without the host of a
+        known remote address where it stands as a whole name (feature 006, FR-023), unless
+        that host is also an agent's name (``keep_name``)."""
+        text = self.scrub(text)
+        bare = self._bare
+        return text if bare is None else bare.sub(ADDRESS, text)
 
     def _number(self, match: re.Match[str]) -> str:
         return PORT if int(match.group(0)) in self._ports else match.group(0)
@@ -373,8 +425,9 @@ def _clean_record(record: logging.LogRecord, scrubber: AddressScrubber) -> None:
 
     def clean(text: str) -> str:
         # A caller's token goes too (feature 009): the access log writes a request's path
-        # with its query, where a caller may wrongly put it.
-        text = TOKENS.scrub(scrubber.scrub(text))
+        # with its query, where a caller may wrongly put it. A remote agent's host goes by
+        # itself too (feature 006), never where it is an agent's name.
+        text = TOKENS.scrub(scrubber.scrub_hosts(text))
         return scrubber.scrub_ports(text) if library else text
 
     def clean_argument(value: Any) -> Any:

@@ -15,8 +15,11 @@ other directories are in the `AGENTS.md` at the root of the repository.
   `FREYJA_MCP_CALL_TIMEOUT_SECONDS` and `FREYJA_MCP_STARTUP_TIMEOUT_SECONDS` are the two time
   limits for tool servers.
 
-- `A2aAgentConfig` is one entry of `FREYJA_A2A_AGENTS` (a loopback
-  `url` and `read_only`); agent and server names share one namespace. Seven limits go with it:
+- `A2aAgentConfig` is one entry of `FREYJA_A2A_AGENTS` (a `url` on this
+  machine or at an agent host, and `read_only`); agent and server names share one namespace.
+  `FREYJA_A2A_AGENT_HOSTS` (feature 006) lists the agent hosts, `host:port` entries where
+  agents beside this machine may be reached, read before the agents, which are checked
+  against it (`is_placed`); it is not `FREYJA_ALLOWED_HOSTS`. Seven limits go with the agents:
   `FREYJA_A2A_CALL_TIMEOUT_SECONDS`, `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS`,
   `FREYJA_A2A_POLL_INTERVAL_SECONDS`, `FREYJA_A2A_TASK_MAX_AGE_SECONDS`,
   `FREYJA_BACKGROUND_RUN_ATTEMPTS`, `FREYJA_BACKGROUND_RETRY_SECONDS`, and

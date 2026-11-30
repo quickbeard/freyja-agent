@@ -464,9 +464,13 @@ class UnattendedRuns:
             return ServerSentEvent(data=json.dumps({"status": "stopped"}), event="end")
         if kind == "error":
             # Cleaned of agents' addresses already (`_scrubbed`), so the reason kept for
-            # the list holds none either.
+            # the list holds none either; a remote agent's host by itself goes too before it
+            # is kept (feature 006, FR-023).
             data = _data(event)
-            await self._note(run, "failed", data.get("code"), data.get("message"))
+            message = data.get("message")
+            if isinstance(message, str):
+                message = SCRUBBER.scrub_hosts(message)
+            await self._note(run, "failed", data.get("code"), message)
         return event
 
     async def _note(

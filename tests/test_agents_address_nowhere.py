@@ -52,7 +52,7 @@ from tests.a2a_stub import StubAgent, make_stub, stub_card
 from tests.asgi_stream import StreamingASGITransport
 from tests.conftest import A2aApp
 from tests.fakes import ScriptedChatModel
-from tests.nowhere import Seen, addresses, found, kept, no_address, strings
+from tests.nowhere import Seen, addresses, found, kept, no_address, no_host, strings
 from tests.test_a2a_gate import propose
 from tests.test_a2a_handoff import DONE, handoff, tool_results
 from tests.test_a2a_pending import tick
@@ -178,7 +178,7 @@ class Naming(StreamingASGITransport):
 def put(made: A2aApp, url: str, stub: StubAgent) -> Naming:
     """Put ``stub`` at ``url`` behind a transport that names the address when it is down."""
     transport = Naming(stub.app)
-    made.at[destination(canonical_address(url))] = (stub, transport)
+    made.at[destination(url)] = (stub, transport)
     return transport
 
 
@@ -355,6 +355,121 @@ def test_an_address_is_in_nothing_the_service_returns_streams_keeps_or_logs(
         for record, line in zip(caplog.records, logged, strict=False)
     )
     no_address(logged, *PORTS)
+
+
+# Part 6 (feature 006, T009): agents at remote addresses. A saved agent and an environment
+# agent at hosts the deployment lists, each recognizable, and an add refused at a host it
+# does not list. A remote agent's address is found only in `url` of an Agents answer about a
+# saved agent, and its host by itself nowhere else either (FR-023, SC-006). The hosts differ
+# from every agent's name, so a search for them never finds a name (FR-029).
+
+REMOTE_HOST = "remote-agents.example"
+DESK_HOST = "desk-agents.example"
+UNLISTED_HOST = "unlisted-agents.example"
+REMOTE_HOSTS = (REMOTE_HOST, DESK_HOST, UNLISTED_HOST)
+REMOTE_PORT = 9751
+DESK_REMOTE_PORT = 9752
+REMOTE_PORTS = (REMOTE_PORT, DESK_REMOTE_PORT)
+REMOTE_SAVED_URL = f"https://{REMOTE_HOST}:{REMOTE_PORT}"
+REMOTE_DESK_URL = f"https://{DESK_HOST}:{DESK_REMOTE_PORT}"
+# What each card says: both hosts, alone and in addresses.
+FAR_TALK = (
+    f"I am {REMOTE_HOST}, at {REMOTE_HOST}:{REMOTE_PORT} or {REMOTE_SAVED_URL}/a2a. My "
+    f"neighbour is {DESK_HOST}."
+)
+
+
+def test_a_remote_address_and_its_host_are_in_nothing_outside_the_agents_answers(
+    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    model = ScriptedChatModel(
+        script=[
+            handoff("Greet the desk.", agent="desk"),
+            DONE,
+            propose(("handoff_to_helper", {"message": "Sent while it is down."}), step="f"),
+            DONE,
+            handoff("Greet the desk again.", agent="desk", call_id="h4"),
+        ]
+    )
+    desk = make_stub("desk", card=stub_card("desk", description=FAR_TALK))
+    helper = make_stub("helper", card=stub_card("helper", description=FAR_TALK))
+    made = make_a2a_app(
+        model,
+        {"desk": {"url": REMOTE_DESK_URL, "read_only": True}},
+        stubs={"desk": desk},
+        a2a_agent_hosts=[f"{REMOTE_HOST}:{REMOTE_PORT}", f"{DESK_HOST}:{DESK_REMOTE_PORT}"],
+    )
+    desk_transport = put(made, REMOTE_DESK_URL, desk)
+    helper_transport = put(made, REMOTE_SAVED_URL, helper)
+    answers: list[Any] = []
+    refusals: list[str] = []
+
+    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+        watch(client, 6)
+        seen = Seen(client, sse_events)
+
+        def agents_route(method: str = "GET", path: str = "/agents", **kwargs: Any) -> Any:
+            response = client.request(method, path, **kwargs)
+            if response.is_success:
+                answers.append(response.json())
+            else:
+                refusals.append(f"{method} {path} -> {response.status_code} {response.text}")
+            return response
+
+        added = agents_route("POST", json={"name": "helper", "url": f"{REMOTE_SAVED_URL}/"})
+        assert added.status_code == 201, added.text
+        helper_id = added.json()["id"]
+        refused = agents_route(
+            "POST", json={"name": "other", "url": f"https://{UNLISTED_HOST}:{REMOTE_PORT}"}
+        )
+        assert refused.status_code == 422
+        moved = agents_route(
+            "PATCH",
+            f"/agents/{helper_id}",
+            json={"version": 1, "url": f"https://{UNLISTED_HOST}:{REMOTE_PORT}"},
+        )
+        assert moved.status_code == 422
+        assert agents_route("POST", f"/agents/{helper_id}/check").status_code == 200
+        seen.call("GET", "/tools")
+
+        completed = seen.stream("/threads/r-1/runs", {"message": "hello"}, debug="true")
+        assert completed[-1] == ("end", {"status": "completed"})
+        waiting = seen.stream("/threads/r-2/runs", {"message": "hello"}, debug="true")
+        helper_transport.down = True
+        failed = seen.stream(
+            "/threads/r-2/resume",
+            {"interrupt_id": waiting[-1][1]["interrupt_id"], "decisions": [{"type": "approve"}]},
+            debug="true",
+        )
+        desk_transport.down = True
+        unreachable = seen.stream("/threads/r-3/runs", {"message": "hello"}, debug="true")
+        for thread in ("r-1", "r-2", "r-3"):
+            seen.state(thread)
+        seen.call("GET", "/tools")
+        agents_route()
+        in_threads = kept(made.runtime.agent.checkpointer)
+
+    (helper_result,) = tool_results(failed, "handoff_to_helper")
+    (desk_result,) = tool_results(unreachable, "handoff_to_desk")
+    for result in (helper_result, desk_result):
+        assert "could not be reached" in result["content"]
+    assert len(desk.record.messages) == 1
+
+    texts = [*seen.texts, *in_threads, *refusals]
+    no_host(texts, *REMOTE_HOSTS)
+    no_address(texts, *REMOTE_PORTS)
+    lines = [record.getMessage() for record in caplog.records]
+    lines += [caplog.handler.format(record) for record in caplog.records]
+    assert any(record.name == "httpx" for record in caplog.records)
+    no_host(lines, *REMOTE_HOSTS)
+    no_address(lines, *REMOTE_PORTS)
+    kept_url = f"https://{REMOTE_HOST}:{REMOTE_PORT}"
+    for answer in answers:
+        assert set(addresses(answer)) <= {kept_url}
+        no_host(strings(answer, but="url"), *REMOTE_HOSTS)
+        no_address(strings(answer, but="url"), *REMOTE_PORTS)
+        no_host([json.dumps(answer)], DESK_HOST, UNLISTED_HOST)
+    assert any(addresses(answer) for answer in answers)
 
 
 # Part 2 (T069): checks.
@@ -1301,7 +1416,7 @@ def test_the_table_of_refusals_is_the_contract_s() -> None:
 def test_every_route_and_every_refusal_of_the_agents_section_is_driven_by_a_part() -> None:
     """The proof is complete only when each route was asked, and each refusal the contract
     gives a route was got, by one of the parts above, whose answers they then search."""
-    if {1, 2, 3, 4, 5} != PARTS_RUN:
+    if {1, 2, 3, 4, 5, 6} != PARTS_RUN:
         pytest.skip("the parts of the proof did not all run in this session")
     asked = {(method, route) for method, route, _code in DRIVEN}
     assert asked == set(CONTRACT)

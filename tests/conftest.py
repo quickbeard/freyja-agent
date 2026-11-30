@@ -29,7 +29,7 @@ from langgraph.store.memory import InMemoryStore
 
 from freyja_agent.agent.factory import build_agent
 from freyja_agent.api.app import create_app
-from freyja_agent.config import Settings, canonical_address, destination
+from freyja_agent.config import Settings, destination
 from freyja_agent.delegates.a2a_agents import default_transport
 from freyja_agent.delegates.addresses import SCRUBBER
 from freyja_agent.delegates.agent_cards import card_details
@@ -251,14 +251,14 @@ class A2aApp:
     def add_stub(self, url: str, stub: StubAgent) -> StreamingASGITransport:
         """Put ``stub`` at ``url``: whatever is asked for at that address reaches it."""
         transport = StreamingASGITransport(stub.app)
-        self.at[destination(canonical_address(url))] = (stub, transport)
+        self.at[destination(url)] = (stub, transport)
         return transport
 
     def stub_at(self, url: str) -> StubAgent:
-        return self.at[destination(canonical_address(url))][0]
+        return self.at[destination(url)][0]
 
     def transport_at(self, url: str) -> StreamingASGITransport:
-        return self.at[destination(canonical_address(url))][1]
+        return self.at[destination(url)][1]
 
 
 def saved_card(stub: StubAgent) -> dict[str, Any]:
@@ -361,7 +361,7 @@ def make_a2a_app(workspace: Path, clock: FakeClock) -> Callable[..., A2aApp]:
                 # (tests/test_a2a_transport.py only).
                 return default_transport(name, url)
             try:
-                found = made.at.get(destination(canonical_address(url)))
+                found = made.at.get(destination(url))
             except ValueError:  # an environment entry in a spelling the saved form refuses
                 found = None
             return found[1] if found is not None else transports[name]

@@ -179,7 +179,9 @@ async def test_a_refused_add_leaves_nothing_behind(store: SavedAgentStore) -> No
         ("", "http://127.0.0.1:9998"),
         ("a" * 33, "http://127.0.0.1:9998"),
         ("with space", "http://127.0.0.1:9998"),
-        ("stub", "http://example.com:9998"),
+        # Since feature 006 the store checks an address's form, and where it is is the
+        # route's and the registry's to check: a host that is no name breaks the form.
+        ("stub", "http://ex!ample.com:9998"),
         ("stub", "http://user:secret@127.0.0.1:9998"),
         ("stub", "http://127.0.0.1:9998/?x=1"),
         ("stub", "http://127.0.0.1:9998/a/.."),
@@ -193,7 +195,7 @@ async def test_a_refused_add_leaves_nothing_behind(store: SavedAgentStore) -> No
         "empty",
         "too-long",
         "space",
-        "not-local",
+        "not-a-host-name",
         "credentials",
         "query",
         "dot-segment",

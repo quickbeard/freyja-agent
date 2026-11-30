@@ -1424,12 +1424,12 @@ describe("AgentForm, changing a saved agent's address", () => {
             {
               type: "agent_address",
               loc: ["body", "url"],
-              msg: "The address must be on this machine: localhost or a loopback IP address.",
+              msg: "The address must be on this machine or at a host and port this deployment names for agents.",
             },
           ],
         },
       },
-      "The address must be on this machine: localhost or a loopback IP address.",
+      "The address must be on this machine or at a host and port this deployment names for agents.",
     ],
   ])("says why at the address, and keeps what was typed, when %s", async (_when, reply, sentence) => {
     stubFetch(reply);

@@ -26,6 +26,7 @@ from typing import Annotated, Literal, TypedDict
 
 from a2a.types import AgentCard as A2aCard
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi.exceptions import RequestValidationError
 
 from freyja_agent.api.guards import NoInputRoute, refuse_other_origins
 from freyja_agent.api.schemas import (
@@ -41,7 +42,7 @@ from freyja_agent.api.schemas import (
     AgentsMode,
     AgentUpdate,
 )
-from freyja_agent.config import destination
+from freyja_agent.config import NOT_PLACED, destination, is_placed
 from freyja_agent.delegates.a2a_agents import AgentCardSummary, AgentLink
 from freyja_agent.delegates.addresses import SCRUBBER
 from freyja_agent.delegates.agent_cards import CardError, CardProblem, card_details, cleaned
@@ -98,6 +99,16 @@ def _error(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
+def _placed(registry: AgentRegistry, url: str) -> None:
+    """Refuse an address that is neither on this machine nor at an agent host (006 FR-002),
+    before anything is requested from it (SC-007), as the address's other rules refuse: a
+    422 on ``url`` in the rule's own sentence, which repeats nothing of what was entered."""
+    if not is_placed(url, registry.agent_hosts):
+        raise RequestValidationError(
+            [{"type": "agent_address", "loc": ("body", "url"), "msg": NOT_PLACED}]
+        )
+
+
 def _runtime(request: Request) -> Runtime:
     return request.app.state.runtime
 
@@ -110,7 +121,7 @@ def _claims(card: AgentCardSummary | None) -> AgentCard | None:
     """
     if card is None:
         return None
-    card = cleaned(card, SCRUBBER.scrub)
+    card = cleaned(card, SCRUBBER.scrub_hosts)
     return AgentCard(
         name=card.name,
         description=card.description,
@@ -368,6 +379,7 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
     if registry is None:
         raise _error(500, "internal", "This instance cannot add agents.")
     name, url = body.name, body.url
+    _placed(registry, url)
     await _free(runtime, registry, name, destination(url))
     slots = runtime.card_reads
     busy = slots.refusal(None)
@@ -382,7 +394,7 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
         if isinstance(card, CardProblem):
             logger.info("Agent %s was not added: %s", name, card.message)
             raise _unusable(card)
-        record = await _save(runtime, body, card_details(card, SCRUBBER.scrub))
+        record = await _save(runtime, body, card_details(card, SCRUBBER.scrub_hosts))
     finally:
         slots.release(None)
     # A saved agent's address is kept by the scrubber for as long as the process runs.
@@ -439,7 +451,8 @@ async def _changeable(
     record = next((found for found in records if found.id == agent_id), None)
     if record is None:
         raise _error(404, "agent_not_found", NOT_FOUND)
-    if registry.overridden(record.name, record.destination) is not None:
+    # Overridden by the environment, or at a host the deployment no longer lists (006 FR-004).
+    if registry.why_not_in_use(record) is not None:
         raise _error(409, "agent_read_only", ONLY_REMOVED)
     return record, counts.get(record.id, 0), records
 
@@ -494,6 +507,10 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
     registry = runtime.registry
     if registry is None:
         raise _error(500, "internal", "This instance cannot change agents.")
+    if body.url is not None:
+        # Before the agent is looked up, as the address's other rules are checked before
+        # it: an address nowhere an agent may be is refused for what it is (006 FR-002).
+        _placed(registry, body.url)
     record, pending, records = await _changeable(runtime, registry, agent_id)
     if record.version != body.version:
         # Before any card is read; the store decides again when the change is written.
@@ -508,7 +525,7 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
         if any(found.destination == leads_to and found.id != record.id for found in records):
             raise _error(409, "address_taken", SAVED_ADDRESS_TAKEN)
         card = await _card_at(runtime, registry, record.name, url)
-        details = card_details(card, SCRUBBER.scrub)
+        details = card_details(card, SCRUBBER.scrub_hosts)
     refused: HTTPException | None = None
     changed, given_up = record, 0
     try:
@@ -664,7 +681,7 @@ def _differs(before: AgentCardSummary | None, read: AgentCardSummary | None) -> 
     """
     if before is None or read is None:
         return False
-    return cleaned(before, SCRUBBER.scrub) != read
+    return cleaned(before, SCRUBBER.scrub_hosts) != read
 
 
 async def _still_there(runtime: Runtime, record: SavedAgentRecord) -> bool:

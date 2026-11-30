@@ -28,6 +28,13 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
   codes), and cuts and cleans what a card says of its agent into the details that are kept
   and shown (`card_details`, `cleaned`).
 
+- `agent_transport.py` is where a connection to an agent may go (feature 006): the
+  transport of an agent at a remote address (`CheckedTransport`), whose connection pool
+  dials through `CheckedBackend`, which resolves the host each time a connection is opened,
+  refuses one that leads to a loopback, unspecified, or link-local address
+  (`ForbiddenDestination`), and dials the addresses it checked, and the machine's trust
+  store for every agent's TLS (`trusted_context`).
+
 - `addresses.py` is the process's one address
   scrubber (`SCRUBBER`): it is told every agent address the process is given, takes each
   out of text in every form it can be written in, its path included, and cleans every log

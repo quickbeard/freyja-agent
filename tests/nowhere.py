@@ -9,6 +9,7 @@ with `no_key` and `no_address`.
 """
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -124,6 +125,26 @@ def no_address(texts: list[str], *ports: int) -> None:
     for text in texts:
         for port in ports:
             assert not found(text, port), f"{port} found in: {text[:400]}"
+
+
+def holds_host(text: str, host: str) -> bool:
+    """Whether ``text`` holds ``host`` as a whole name, in any case: not inside a longer name
+    or word, as ``holds_port`` finds a port as a number of its own (feature 006, FR-023)."""
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9.\-]){re.escape(host)}(?![A-Za-z0-9\-]|\.[A-Za-z0-9])",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def no_host(texts: list[str], *hosts: str) -> None:
+    """Fail when any of ``hosts`` is in any of ``texts`` as a whole name."""
+    for text in texts:
+        for host in hosts:
+            assert not holds_host(text, host), f"{host} found in: {text[:400]}"
 
 
 def strings(value: Any, *, but: str | None = None) -> list[str]:

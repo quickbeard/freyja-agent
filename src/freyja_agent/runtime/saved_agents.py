@@ -158,7 +158,8 @@ def check_address(url: str) -> tuple[str, str]:
     """The kept form of ``url`` and where it leads."""
     refused = None
     try:
-        kept = canonical_address(url)
+        # Its form: where it is was checked by the route, and is again by the registry.
+        kept = canonical_address(url, None)
         return kept, destination(kept)
     except AddressError as exc:
         refused = str(exc)

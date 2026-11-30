@@ -25,7 +25,15 @@ from urllib.parse import unquote, urlsplit
 
 from a2a.types import AgentCard
 
-from freyja_agent.config import A2aAgentConfig, AddressError, canonical_address, destination
+from freyja_agent.config import (
+    A2aAgentConfig,
+    AddressError,
+    canonical_address,
+    destination,
+    host_key,
+    is_placed,
+    is_remote,
+)
 from freyja_agent.delegates.a2a_agents import (
     AgentLink,
     AgentStartupError,
@@ -47,6 +55,9 @@ NAME_IS_AN_ENVIRONMENT_AGENT = "An agent named in the environment has this name.
 NAME_IS_A_TOOL_SERVER = "A tool server has this name."
 TOOL_NAME_TAKEN = "Another tool has the name of one of this agent's tools."
 ADDRESS_IS_AN_ENVIRONMENT_AGENT = "An agent named in the environment is at this address."
+# Why a saved agent is not in use: its host and port are not an agent host at this start
+# (feature 006, FR-004).
+HOST_NOT_ALLOWED = "The agent's host is not one this deployment names for agents."
 
 
 @dataclass(frozen=True)
@@ -107,7 +118,7 @@ def _destination(url: str) -> str | None:
     no port to compare.
     """
     try:
-        return destination(canonical_address(url))
+        return destination(canonical_address(url, None))
     except AddressError:
         pass
     try:
@@ -117,6 +128,14 @@ def _destination(url: str) -> str | None:
         return None
     if port is None:
         return None
+    # On another machine, its host goes before the port, as ``destination`` writes it, so
+    # that it never comes to a local agent's destination (feature 006, FR-005).
+    lead = ""
+    if is_remote(url):
+        host = host_key(parts.hostname or "")
+        if host is None:
+            return None
+        lead = f"//[{host}]:" if ":" in host else f"//{host}:"
     segments: list[str] = []
     for segment in unquote(parts.path).split("/"):
         if segment == "..":
@@ -124,7 +143,7 @@ def _destination(url: str) -> str | None:
                 segments.pop()
         elif segment not in ("", "."):
             segments.append(segment)
-    return f"{port}" + "".join(f"/{segment}" for segment in segments)
+    return f"{lead}{port}" + "".join(f"/{segment}" for segment in segments)
 
 
 class AgentRegistry:
@@ -140,8 +159,12 @@ class AgentRegistry:
         call_timeout: float,
         server_names: Collection[str] = (),
         taken_tool_names: Collection[str] = (),
+        agent_hosts: Collection[tuple[str, int]] = (),
     ) -> None:
         self._configs = dict(configs)
+        # The agent hosts read at startup (feature 006, FR-001): a saved agent elsewhere is
+        # not used.
+        self._agent_hosts = frozenset(agent_hosts)
         self._saved = saved
         self._transport = transport
         self._startup_timeout = startup_timeout
@@ -169,6 +192,12 @@ class AgentRegistry:
         used stops nothing: the agent is warned about and tried again when it is needed.
         """
         problems = [
+            # Settings judge an entry against the agent hosts when they are read; an entry
+            # handed over another way is judged here too (feature 006, FR-004).
+            f"Agent '{name}': the address is neither on this machine nor at an agent host."
+            for name, config in self._configs.items()
+            if not is_placed(config.url, self._agent_hosts)
+        ] + [
             f"Agent '{name}': the name is also a tool server's name."
             for name in self._configs
             if name in self._server_names
@@ -237,9 +266,16 @@ class AgentRegistry:
             return ADDRESS_IS_AN_ENVIRONMENT_AGENT
         return None
 
-    def _why_not_in_use(self, record: SavedAgentRecord) -> str | None:
-        """Which rule keeps a saved agent out of use, or None (FR-017)."""
+    def why_not_in_use(self, record: SavedAgentRecord) -> str | None:
+        """Which rule keeps a saved agent out of use, or None (FR-017; 006 FR-004)."""
+        if not is_placed(record.url, self._agent_hosts):
+            return HOST_NOT_ALLOWED
         return self.overridden(record.name, record.destination)
+
+    @property
+    def agent_hosts(self) -> frozenset[tuple[str, int]]:
+        """The agent hosts this instance was started with (feature 006, FR-001)."""
+        return self._agent_hosts
 
     async def read_card(self, name: str, url: str, *, limit: float) -> AgentCard:
         """Read the card of an agent that is not saved yet, as a link of this instance would.
@@ -271,7 +307,8 @@ class AgentRegistry:
             # Every saved agent's address is one the scrubber keeps, also when the agent is
             # not in use and gets no link to tell it (FR-028).
             SCRUBBER.mark_saved(record.url)
-            reason = self._why_not_in_use(record)
+            SCRUBBER.keep_name(record.name, record.url)
+            reason = self.why_not_in_use(record)
             if reason is not None:
                 not_in_use.append(NotInUse(record, reason))
                 continue
@@ -302,7 +339,7 @@ class AgentRegistry:
         # (FR-028).
         for link in links:
             if link.card is not None:
-                link.card = cleaned(link.card, SCRUBBER.scrub)
+                link.card = cleaned(link.card, SCRUBBER.scrub_hosts)
         return AgentSet(
             revision=revision,
             links=tuple(links),

@@ -1,6 +1,8 @@
 import ipaddress
 import json
 import re
+from collections.abc import Collection
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Self
 from urllib.parse import SplitResult, urlsplit
@@ -49,6 +51,154 @@ def is_local_host(host: str | None) -> bool:
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
     return address.is_loopback
+
+
+IpAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+# Loopback, unspecified, and link-local as 0.0.0.0/8 and the IPv4 ranges Python names
+# answer them, for an address written in IPv4 or carried inside an IPv6 one.
+_NOWHERE_V4 = ipaddress.ip_network("0.0.0.0/8")
+
+
+def carried(address: IpAddress) -> IpAddress:
+    """The IPv4 address an IPv6 one carries (mapped, 6to4, Teredo's client), else itself."""
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped
+        if address.sixtofour is not None:
+            return address.sixtofour
+        if address.teredo is not None:
+            return address.teredo[1]
+    return address
+
+
+def is_forbidden_destination(address: IpAddress) -> bool:
+    """True for an address an agent is never at (feature 006, FR-001, FR-005a): loopback,
+    unspecified, or link-local, also when an IPv6 address carries such an IPv4 one."""
+    for seen in {address, carried(address)}:
+        if seen.is_loopback or seen.is_unspecified or seen.is_link_local:
+            return True
+        if isinstance(seen, ipaddress.IPv4Address) and seen in _NOWHERE_V4:
+            return True
+    return False
+
+
+# The places, beside this machine, where agents may be reached (feature 006, FR-001): each
+# a host, lowercase, an IP address in its compressed form without brackets, and a port.
+AgentHosts = frozenset[tuple[str, int]]
+AGENT_HOSTS_LIMIT = 50
+# A host made of numbers alone, in decimal, octal, or hex, between dots: an IPv4 address in a
+# form ``ipaddress`` does not read and a resolver does.
+_NUMERIC_HOST = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+))*")
+_AGENT_HOSTS_RULE = (
+    "FREYJA_A2A_AGENT_HOSTS must be a JSON list of at most 50 different entries, each a host "
+    "and a port such as agents.example.com:8443 or [2001:db8::7]:9000: no scheme, no path, "
+    "no wildcard, and not this machine or a loopback, unspecified, or link-local address"
+)
+
+
+def host_key(host: str) -> str | None:
+    """``host`` as an agent host is compared (FR-002): lowercase, without one trailing dot,
+    an IP address by its value in its compressed form; None when it is neither a name of
+    ``HOST_NAME``'s form nor an IP address. Nothing is looked up."""
+    bare = host.strip("[]").lower()
+    try:
+        return ipaddress.ip_address(bare).compressed
+    except ValueError:
+        pass
+    name = bare.removesuffix(".")
+    return name if HOST_NAME.fullmatch(name) else None
+
+
+def agent_host(entry: str) -> tuple[str, int]:
+    """One entry of ``FREYJA_A2A_AGENT_HOSTS`` as it is kept. Raises ``ValueError`` with the
+    setting's rule, never with the entry."""
+    text = entry.strip()
+    host, colon, port_text = text.rpartition(":")
+    refused = not colon or not port_text.isdigit() or not host
+    if not refused and ":" in host and not (host.startswith("[") and host.endswith("]")):
+        refused = True  # an IPv6 address is written in brackets
+    key = None if refused else host_key(host)
+    port = int(port_text) if not refused else 0
+    if key is None or not 1 <= port <= 65535 or is_local_host(key):
+        raise ValueError(_AGENT_HOSTS_RULE)
+    try:
+        address = ipaddress.ip_address(key)
+    except ValueError:
+        address = None
+    if address is not None and is_forbidden_destination(address):
+        raise ValueError(_AGENT_HOSTS_RULE)
+    if address is None and (
+        key == "localhost" or key.endswith(".localhost") or _NUMERIC_HOST.fullmatch(key)
+    ):
+        # This machine by another name, or an IPv4 address in a shorthand a resolver reads
+        # as one (``127.1``, ``0x7f000001``), which is never written as a name.
+        raise ValueError(_AGENT_HOSTS_RULE)
+    return key, port
+
+
+def agent_hosts(value: object) -> AgentHosts:
+    """``FREYJA_A2A_AGENT_HOSTS`` as kept: a JSON list, or a list, of entries. Raises
+    ``ValueError`` with the setting's rule and nothing of the value."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except ValueError:
+            raise ValueError(_AGENT_HOSTS_RULE) from None
+    if not isinstance(value, list | tuple | set | frozenset):
+        raise ValueError(_AGENT_HOSTS_RULE)
+    entries: list[tuple[str, int]] = []
+    for entry in value:
+        if isinstance(entry, tuple) and len(entry) == 2:
+            # As kept: a copy of settings that were read before.
+            host, port = entry
+            if not isinstance(host, str) or not isinstance(port, int):
+                raise ValueError(_AGENT_HOSTS_RULE)
+            entry = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        if not isinstance(entry, str):
+            raise ValueError(_AGENT_HOSTS_RULE)
+        entries.append(agent_host(entry))
+    if len(entries) > AGENT_HOSTS_LIMIT or len(set(entries)) != len(entries):
+        raise ValueError(_AGENT_HOSTS_RULE)
+    return frozenset(entries)
+
+
+def _url_place(url: str) -> tuple[str, int] | None:
+    """The host, as ``host_key`` gives it, and the port, written or the scheme's own, of
+    ``url``; None when it has no host or port to compare."""
+    parts = _split(url)
+    if parts is None or not parts.hostname:
+        return None
+    port = parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
+    key = host_key(parts.hostname)
+    if port is None or key is None:
+        return None
+    return key, port
+
+
+def is_placed(url: str, hosts: Collection[tuple[str, int]]) -> bool:
+    """Whether an agent may be at ``url`` (FR-002): on this machine, or at an agent host.
+
+    Decided on the address as written, with nothing looked up.
+    """
+    parts = _split(url)
+    if parts is None:
+        return False
+    if is_local_host(parts.hostname):
+        return True
+    place = _url_place(url)
+    return place is not None and place in hosts
+
+
+def is_remote(url: str) -> bool:
+    """Whether ``url`` is not on this machine, as written."""
+    parts = _split(url)
+    return parts is None or not is_local_host(parts.hostname)
+
+
+# The agent hosts while ``Settings`` is being read, so that an environment agent's entry is
+# judged against the list it was given with (feature 006, R2). None outside that reading:
+# an entry made by the service itself, for a saved agent, is placed by the registry.
+_HOSTS_BEING_READ: ContextVar[AgentHosts | None] = ContextVar("agent_hosts", default=None)
 
 
 class McpServerConfig(BaseModel):
@@ -117,8 +267,19 @@ class AddressError(ValueError):
     """
 
 
-def canonical_address(url: str) -> str:
+# The refusal of an address that is neither on this machine nor at an agent host (006 FR-002).
+NOT_PLACED = (
+    "The address must be on this machine or at a host and port this deployment names for agents."
+)
+
+
+def canonical_address(url: str, hosts: Collection[tuple[str, int]] | None = ()) -> str:
     """The one form a saved agent's address is kept, shown, and compared in (005 research R11).
+
+    ``hosts`` are the agent hosts (feature 006): an address is refused unless it is on this
+    machine or at one of them. ``None`` checks the address's form alone and accepts any host,
+    for the places that check where it is separately, before anything is requested from it:
+    the request's model, the store, and the comparison of destinations.
 
     Scheme and host in lowercase, the port always written, an IP address in its usual
     compressed writing, and no trailing slash. Whether two addresses are the same decides
@@ -152,10 +313,10 @@ def canonical_address(url: str) -> str:
         raise AddressError("The address must not carry a query.")
     if "#" in url:
         raise AddressError("The address must not carry a fragment.")
-    if host is None or not is_local_host(host):
-        raise AddressError(
-            "The address must be on this machine: localhost or a loopback IP address."
-        )
+    if host is None or host_key(host) is None:
+        raise AddressError(NOT_PLACED)
+    if hosts is not None and not is_placed(url, hosts):
+        raise AddressError(NOT_PLACED)
     if port == 0:
         raise AddressError("The address's port must be between 1 and 65535.")
     path = parts.path.removesuffix("/")
@@ -166,9 +327,13 @@ def canonical_address(url: str) -> str:
             "The address's path may hold only letters, digits, slashes, and the characters "
             "- . _ ~ ! $ & ' ( ) * + , ; = : @"
         )
-    if host != "localhost":
-        address = ipaddress.ip_address(host)  # is_local_host accepted it, so it parses
-        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    key = host_key(host) or host
+    if key != "localhost":
+        try:
+            address = ipaddress.ip_address(key)
+            host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        except ValueError:
+            host = key  # a name, lowercase and without its trailing dot
     kept = f"{scheme}://{host}:{port or _DEFAULT_PORTS[scheme]}{path}"
     if len(kept) > ADDRESS_LIMIT:
         # Writing the port out made it longer than what was entered.
@@ -177,15 +342,19 @@ def canonical_address(url: str) -> str:
 
 
 def destination(url: str) -> str:
-    """Where an address on this machine leads, however the machine is written (005 FR-006).
+    """Where an address leads, however this machine is written (005 FR-006, 006 FR-005).
 
-    The port and the path. ``localhost``, ``127.0.0.1``, and ``[::1]`` are one machine, and
-    the scheme does not choose another listener, so two saved agents whose addresses give the
-    same value here are two names for one place. Raises ``AddressError`` as
-    ``canonical_address`` does.
+    On this machine, the port and the path: ``localhost``, ``127.0.0.1``, and ``[::1]`` are
+    one machine, and the scheme does not choose another listener, so two saved agents whose
+    addresses give the same value here are two names for one place. On another machine,
+    ``//`` and the host, the port, and the path, which never equals a local one. Raises
+    ``AddressError`` as ``canonical_address`` does for the address's form.
     """
-    parts = urlsplit(canonical_address(url))
-    return f"{parts.port}{parts.path}"
+    kept = canonical_address(url, None)
+    parts = urlsplit(kept)
+    if is_local_host(parts.hostname):
+        return f"{parts.port}{parts.path}"
+    return f"//{parts.netloc}{parts.path}"
 
 
 class A2aAgentConfig(BaseModel):
@@ -202,14 +371,21 @@ class A2aAgentConfig(BaseModel):
     read_only: StrictBool = False
 
     @model_validator(mode="after")
-    def _local_address(self) -> Self:
+    def _placed_address(self) -> Self:
         parts = urlsplit(self.url)
         if parts.scheme not in ("http", "https"):
             raise ValueError("'url' must use http or https")
-        if not is_local_host(parts.hostname):
+        hosts = _HOSTS_BEING_READ.get()
+        if hosts is None:
+            # Made by the service for a saved agent, which the registry places itself.
+            return self
+        if not is_placed(self.url, hosts):
             raise ValueError(
-                "'url' must be an address on this machine: localhost or a loopback IP address"
+                "'url' must be an address on this machine (localhost or a loopback IP "
+                "address) or at a host and port FREYJA_A2A_AGENT_HOSTS names"
             )
+        if is_remote(self.url) and (parts.username is not None or parts.password is not None):
+            raise ValueError("'url' on another machine must not carry a user name or a password")
         return self
 
 
@@ -356,6 +532,12 @@ class Settings(BaseSettings):
     # safe local choice. A deployment lists the name its console is opened under and, where
     # the console reaches the service by a name, that name.
     allowed_hosts: list[str] = Field(default_factory=list)
+    # The places, beside this machine, where delegate agents may be reached (feature 006,
+    # FR-001): host and port, read once at startup. Empty, the safe local choice, accepts
+    # agents on this machine only, as before. Not FREYJA_ALLOWED_HOSTS, which lists the
+    # names the service itself answers to. Read before FREYJA_A2A_AGENTS, which is checked
+    # against it.
+    a2a_agent_hosts: Annotated[AgentHosts, NoDecode] = frozenset()
     # Carries credentials, so it has no default: startup fails until FREYJA_DATABASE_URI is set.
     database_uri: str
     model: str = "anthropic:claude-sonnet-5-5"
@@ -434,6 +616,23 @@ class Settings(BaseSettings):
     otel_service_name: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,64}$")] = (
         "freyja"
     )
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _agent_hosts_while_read(cls, data: Any, handler: Any) -> Any:
+        """Let the environment's agents be judged against the agent hosts read with them."""
+        token = _HOSTS_BEING_READ.set(frozenset())
+        try:
+            return handler(data)
+        finally:
+            _HOSTS_BEING_READ.reset(token)
+
+    @field_validator("a2a_agent_hosts", mode="before")
+    @classmethod
+    def _agent_hosts_read(cls, value: object) -> AgentHosts:
+        hosts = agent_hosts(value)
+        _HOSTS_BEING_READ.set(hosts)
+        return hosts
 
     @field_validator("a2a_server_callers", mode="wrap")
     @classmethod

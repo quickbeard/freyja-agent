@@ -295,7 +295,9 @@ def _agent_address(value: str) -> str:
     """
     refused = None
     try:
-        return canonical_address(value)
+        # Its form only: where it is, an agent host or this machine, is the route's to
+        # check, against the deployment's list, before anything is requested (006 FR-002).
+        return canonical_address(value, None)
     except AddressError as exc:
         refused = str(exc)
     # pydantic types the message as a literal; this one is the rule's own fixed sentence.

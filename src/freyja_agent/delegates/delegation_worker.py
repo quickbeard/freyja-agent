@@ -299,7 +299,7 @@ class DelegationWorker:
             self._unchecked(link, task, f"it did not answer within {link.call_timeout:g} seconds")
             return
         except Exception as exc:  # unreachable or a protocol error: checked again next tick
-            self._unchecked(link, task, str(exc) or type(exc).__name__)
+            self._unchecked(link, task, link.foreign(str(exc)) or type(exc).__name__)
             return
         else:
             link.mark(True)
@@ -335,7 +335,7 @@ class DelegationWorker:
     @staticmethod
     def _describe(text: str) -> str:
         """Text about an agent that is safe to log: every known address removed (005 FR-028)."""
-        return SCRUBBER.scrub(text)[:ERROR_TEXT_LIMIT]
+        return SCRUBBER.scrub_hosts(text)[:ERROR_TEXT_LIMIT]
 
     @staticmethod
     def _unchecked(link: AgentLink, task: AgentTaskRecord, why: str) -> None:
