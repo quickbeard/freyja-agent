@@ -67,7 +67,9 @@ class Callers:
         # The clock the warnings are spaced by; the suite moves its own.
         self.clock = clock
         self._refused: dict[tuple[bool, str], _Refusals] = {}
-        TOKENS.set(caller.token.get_secret_value() for caller in configured.values())
+        TOKENS.set(
+            (caller.token.get_secret_value() for caller in configured.values()), group="callers"
+        )
 
     def who(self, authorization: str | None, *, outside: bool) -> str | None:
         """The caller a request is from by its ``Authorization`` header; None when it is
@@ -99,7 +101,7 @@ class Callers:
     @staticmethod
     def forget() -> None:
         """The service stops: its callers' tokens are no longer looked for."""
-        TOKENS.set(())
+        TOKENS.set((), group="callers")
 
     def refused(self, *, outside: bool, why: str = "credential") -> None:
         """Count a request refused at one of the two addresses, for its credential or as a

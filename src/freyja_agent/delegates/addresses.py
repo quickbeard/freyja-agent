@@ -22,7 +22,7 @@ import logging
 import re
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from freyja_agent.config import is_local_host
@@ -344,42 +344,69 @@ class AddressScrubber:
 # The scrubber of the process. Links register their addresses with it (research R12).
 SCRUBBER = AddressScrubber()
 
-# What a caller's token is replaced with (feature 009, research R15).
+# What a token is replaced with: a caller's (feature 009, research R15), and an agent's
+# (feature 006, research R11).
 WITHHELD = "[caller token]"
+AGENT_WITHHELD = "[agent token]"
+_REPLACEMENTS = {"callers": WITHHELD, "agents": AGENT_WITHHELD}
+Group = Literal["callers", "agents"]
+
+
+def _forms(token: str) -> set[str]:
+    """``token`` in every form it is written in: as it is, percent-encoded as a query, a path
+    (``/`` kept), or a browser's ``encodeURIComponent`` (``!'()*`` kept) writes it, with upper
+    or lower hexadecimal digits, and escaped as a ``repr`` or JSON writes it."""
+    encoded = {quote(token, safe=safe) for safe in ("", "/", "!'()*", "/!'()*")} | {
+        quote_plus(token)
+    }
+    found = encoded | {_lower_hex(text) for text in encoded}
+    found |= {token, token.replace("\\", "\\\\"), json.dumps(token)[1:-1], repr(token)[1:-1]}
+    return found - {""}
 
 
 class TokenScrubber:
-    """Exact texts taken out of every log record and of what a caller sends: the tokens of
-    the callers a deployment names (feature 009, research R15). A token is matched as it is
-    written, and as a query or a path writes it encoded; the longest first."""
+    """Exact texts taken out of every log record and of what a caller sends or an agent
+    writes: the tokens of the callers a deployment names (feature 009, research R15), and
+    the tokens Freyja presents to its agents (feature 006, research R11). Each group is kept
+    apart, so that one never takes the other's away. A token is matched as it is written,
+    and as a query or a path writes it encoded; the longest first."""
 
     def __init__(self) -> None:
-        self._texts: tuple[str, ...] = ()
+        self._groups: dict[Group, frozenset[str]] = {"callers": frozenset(), "agents": frozenset()}
+        # Read on every log record, on any thread: replaced whole, never changed in place.
+        self._texts: tuple[tuple[str, str], ...] = ()
 
     @property
     def empty(self) -> bool:
         return not self._texts
 
-    def set(self, tokens: Iterable[str]) -> None:
-        """Clean ``tokens`` from now on, and no other: the callers of the service that runs.
+    def set(self, tokens: Iterable[str], *, group: Group = "callers") -> None:
+        """Clean ``tokens`` from now on, as ``group``'s, in place of that group's earlier
+        ones: the callers of the service that runs."""
+        self._groups[group] = frozenset(tokens)
+        self._rebuild()
 
-        Each in every form it is written in: as it is, percent-encoded as a query, a path
-        (``/`` kept), or a browser's ``encodeURIComponent`` (``!'()*`` kept) writes it, with
-        upper or lower hexadecimal digits, and escaped as a ``repr`` or JSON writes it."""
-        found: set[str] = set()
-        for token in tokens:
-            encoded = {quote(token, safe=safe) for safe in ("", "/", "!'()*", "/!'()*")} | {
-                quote_plus(token)
-            }
-            found.update(encoded, {_lower_hex(text) for text in encoded})
-            found.update({token, token.replace("\\", "\\\\"), json.dumps(token)[1:-1]})
-            found.add(repr(token)[1:-1])
-        self._texts = tuple(sorted(found - {""}, key=len, reverse=True))
+    def add(self, tokens: Iterable[str], *, group: Group = "agents") -> None:
+        """Clean ``tokens`` too from now on, as ``group``'s, beside its earlier ones. An
+        agent's token stays until the process ends: a run in progress may still hold one
+        that was replaced (feature 006, FR-010)."""
+        more = frozenset(tokens) - self._groups[group]
+        if more:
+            self._groups[group] = self._groups[group] | more
+            self._rebuild()
+
+    def _rebuild(self) -> None:
+        pairs: dict[str, str] = {}
+        for group, tokens in self._groups.items():
+            for token in tokens:
+                for text in _forms(token):
+                    pairs.setdefault(text, _REPLACEMENTS[group])
+        self._texts = tuple(sorted(pairs.items(), key=lambda pair: len(pair[0]), reverse=True))
 
     def scrub(self, text: str) -> str:
-        for token in self._texts:
+        for token, replacement in self._texts:
             if token in text:
-                text = text.replace(token, WITHHELD)
+                text = text.replace(token, replacement)
         return text
 
 
@@ -389,8 +416,17 @@ def _lower_hex(text: str) -> str:
 
 _PERCENT = re.compile(r"%[0-9A-F]{2}")
 
-# The callers' tokens of the process, added by ``runtime/callers.py``.
+# The tokens of the process: the callers', set by ``runtime/callers.py``, and the agents',
+# added by the agent registry (feature 006).
 TOKENS = TokenScrubber()
+
+
+def scrub_about_agents(text: str) -> str:
+    """``text`` without an agent's address, a remote agent's host by itself, or any token:
+    what text the service words or keeps about an agent goes through (feature 006, FR-021,
+    FR-023)."""
+    return TOKENS.scrub(SCRUBBER.scrub_hosts(text))
+
 
 _INSTALLED = "_freyja_address_scrubber"
 _formatter = logging.Formatter()

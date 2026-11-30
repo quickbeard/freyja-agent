@@ -126,6 +126,9 @@ def test_an_environment_agent_is_listed_without_an_address_or_anything_to_change
         "pending_tasks",
         "created_at",
         "updated_at",
+        # Feature 006.
+        "token_hint",
+        "credential",
     }
 
 
@@ -420,6 +423,9 @@ FIELDS = {
     "pending_tasks",
     "created_at",
     "updated_at",
+    # Feature 006.
+    "token_hint",
+    "credential",
 }
 
 
@@ -522,7 +528,9 @@ def stand_in(code: str) -> StubAgent:
         "unreadable": lambda: make_stub("helper", card_body=b"this is no card"),
         "redirect": lambda: make_stub("helper", redirect_card_to="http://127.0.0.1:9312/a"),
         "too_large": lambda: make_stub("helper", card_body=b"x" * (1024 * 1024 + 1)),
-        "auth_required": lambda: make_stub("helper", card=stub_card("helper", security=True)),
+        "auth_required": lambda: make_stub(
+            "helper", card=stub_card("helper", security=True, security_kind="api_key")
+        ),
         "no_text": lambda: make_stub(
             "helper", card=stub_card("helper", input_modes=("image/png",))
         ),
@@ -537,7 +545,7 @@ UNUSABLE = {
     "unreadable": "The agent's card could not be read.",
     "redirect": "The address answered with a redirect, which is not followed.",
     "too_large": "The agent's card is larger than one megabyte.",
-    "auth_required": "The agent's card requires authentication, which is out of scope.",
+    "auth_required": "The agent asks for a kind of credential Freyja does not have.",
     "no_text": "The agent's card does not accept text messages.",
     "no_interface": "The agent's card offers no JSON-RPC interface.",
 }

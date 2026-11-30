@@ -43,7 +43,7 @@ from freyja_agent.api.thread_index_schemas import (
     ThreadSummary,
 )
 from freyja_agent.api.threads import DebugQuery, ThreadIdPath
-from freyja_agent.delegates.addresses import SCRUBBER
+from freyja_agent.delegates.addresses import scrub_about_agents
 from freyja_agent.runtime.received_tasks import LOCAL, CallerMark
 from freyja_agent.runtime.runtime import RunContext, Runtime
 from freyja_agent.runtime.thread_index import (
@@ -112,7 +112,7 @@ def _summary(
         error=(
             RunError(
                 code=record.error_code or "internal",
-                message=SCRUBBER.scrub_hosts(record.error_message or ""),
+                message=scrub_about_agents(record.error_message or ""),
             )
             if status == "failed"
             else None

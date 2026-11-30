@@ -231,3 +231,74 @@ def test_an_entry_made_by_the_service_is_not_judged_against_a_list() -> None:
     from freyja_agent.config import A2aAgentConfig
 
     assert A2aAgentConfig(url=f"https://{HOST}:{PORT}").url == f"https://{HOST}:{PORT}"
+
+
+# Part 4 (feature 006, T026): an environment entry's token (FR-006, FR-007, R9).
+
+ALPHA = "sk-recognizable-key-0001"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param("a" * 15, id="fifteen-characters"),
+        pytest.param("a" * 4097, id="4097-characters"),
+        pytest.param("sk-recognizable key-0001", id="a-space"),
+        pytest.param("sk-recognizable\tkey-0001", id="a-tab"),
+        pytest.param("sk-recognizable-kéy-0001", id="not-ascii"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_a_token_that_breaks_the_rule_stops_startup_naming_the_agent_not_the_token(
+    token: str,
+) -> None:
+    with pytest.raises(ValidationError) as refused:
+        Settings(a2a_agents={"stub": {"url": "http://127.0.0.1:9999", "token": token}})
+    assert [error["loc"] for error in refused.value.errors()] == [("a2a_agents", "stub")]
+    assert "recognizable" not in str(refused.value)
+    if token:
+        assert token not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("http://user@127.0.0.1:9999", id="local"),
+        pytest.param(f"https://user:pw-secret@{HOST}:{PORT}", id="remote"),
+    ],
+)
+def test_a_token_on_an_address_with_a_user_name_stops_startup(url: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        Settings(
+            a2a_agent_hosts=[f"{HOST}:{PORT}"],
+            a2a_agents={"stub": {"url": url, "token": ALPHA}},
+        )
+    assert [error["loc"] for error in refused.value.errors()] == [("a2a_agents", "stub")]
+    assert "recognizable" not in str(refused.value) and "pw-secret" not in str(refused.value)
+
+
+def test_a_token_is_kept_as_a_secret() -> None:
+    read = Settings(a2a_agents={"stub": {"url": "http://127.0.0.1:9999", "token": ALPHA}})
+    token = read.a2a_agents["stub"].token
+    assert token is not None and token.get_secret_value() == ALPHA
+    assert ALPHA not in repr(read) and ALPHA not in str(read.a2a_agents["stub"])
+
+
+def test_a_token_equal_to_a_caller_s_stops_startup_while_callers_are_in_force(
+    tmp_path: Any,
+) -> None:
+    with pytest.raises(ValidationError) as refused:
+        Settings(
+            a2a_server=True,
+            a2a_server_callers={"artex": {"token": ALPHA}},
+            a2a_server_files_dir=str(tmp_path / "files"),
+            a2a_agents={"stub": {"url": "http://127.0.0.1:9999", "token": ALPHA}},
+        )
+    text = str(refused.value)
+    assert "stub" in text and "recognizable" not in text and "artex" not in text
+    # With the feature off no caller is in force, and the same token is accepted.
+    read = Settings(
+        a2a_server_callers={"artex": {"token": ALPHA}},
+        a2a_agents={"stub": {"url": "http://127.0.0.1:9999", "token": ALPHA}},
+    )
+    assert read.a2a_agents["stub"].token is not None

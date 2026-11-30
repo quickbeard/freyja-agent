@@ -32,7 +32,13 @@ root of the repository.
   held task send a working status with the text a test reports (`report`, which returns once
   the status is stored), and reports "Step k of n" for `steps <n> <seconds>`, and, for
   feature 009, keeps the hand-over count each message and cancel carried (`hops`,
-  `cancel_hops`) and, served by hand, writes it with each message;
+  `cancel_hops`) and, served by hand, writes it with each message; for feature 006 it can require a
+  bearer token (`token`, and `card_token` for its card too), recording each request's path and
+  whether it carried the header and the right token (`record.headers`, `record.authorized`),
+  redirect its JSON-RPC route (`redirect_rpc_to`), name another place on its card
+  (`card_host`, `card_scheme`), and repeat the token it was sent (`repeat_token`); a card
+  may ask for an API key instead of a bearer token (`stub_card(security_kind="api_key")`);
+  served by hand it takes `--host` and `--token`;
 
 - `asgi_stream.py` the httpx transport that runs a stand-in in the test process and streams
   its replies as they are sent;

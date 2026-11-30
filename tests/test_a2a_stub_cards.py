@@ -139,3 +139,122 @@ async def test_a_stand_in_with_another_card_body_still_answers_messages() -> Non
         response = await client.post("/", json={"jsonrpc": "2.0", "id": 1, "method": "nope"})
     assert response.status_code == 200
     assert response.json()["error"]["code"] == -32601
+
+
+# Feature 006 (T025): a token the stand-in requires, and the places a client must not follow.
+ALPHA = "sk-recognizable-key-0001"
+BETA = "sk-recognizable-other-0002"
+
+
+def call(method: str = "nope") -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 1, "method": method}
+
+
+def send(text: str) -> dict[str, Any]:
+    message = {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": text}]}
+    return {**call("SendMessage"), "params": {"message": message}}
+
+
+async def posted(
+    stub: StubAgent, body: dict[str, Any], authorization: str | None = None
+) -> httpx.Response:
+    transport = StreamingASGITransport(stub.app)
+    headers = {"A2A-Version": "1.0"}
+    if authorization is not None:
+        headers["Authorization"] = authorization
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:9999") as client:
+        response = await client.post("/", json=body, headers=headers)
+        await response.aread()
+        return response
+
+
+async def test_a_token_makes_the_card_require_a_bearer_scheme() -> None:
+    status, _, body = await served(make_stub("locked", token=ALPHA))
+    card = card_of(body)
+    assert status == 200
+    assert card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"] == "bearer"
+    assert card["securityRequirements"] == [{"schemes": {"bearer": {}}}]
+    # A card passed in is copied, not changed.
+    given = stub_card("given")
+    make_stub("given", card=given, token=ALPHA)
+    assert not given.security_requirements
+
+
+async def test_a_json_rpc_request_needs_the_exact_bearer_token() -> None:
+    stub = make_stub("locked", token=ALPHA)
+    missing = await posted(stub, call())
+    wrong = await posted(stub, call(), f"Bearer {BETA}")
+    bare = await posted(stub, call(), ALPHA)
+    right = await posted(stub, call(), f"Bearer {ALPHA}")
+    for refused in (missing, wrong, bare):
+        assert refused.status_code == 401
+        assert ALPHA not in refused.text
+        assert BETA not in refused.text
+    assert right.status_code == 200
+    assert right.json()["error"]["code"] == -32601
+    assert stub.record.headers == [("/", False), ("/", True), ("/", True), ("/", True)]
+    assert stub.record.authorized == [("/", False), ("/", False), ("/", False), ("/", True)]
+    assert ALPHA not in repr(stub.record)
+
+
+async def test_the_card_needs_the_token_only_with_card_token() -> None:
+    open_card = make_stub("open-card", token=ALPHA)
+    assert (await served(open_card))[0] == 200
+    locked = make_stub("locked-card", token=ALPHA, card_token=True)
+    assert (await served(locked))[0] == 401
+    status, _, body = await served(locked, authorization=f"Bearer {ALPHA}")
+    assert status == 200
+    assert card_of(body)["name"] == "Stub Agent locked-card"
+    assert locked.record.headers == [(CARD_PATH, False), (CARD_PATH, True)]
+    assert locked.record.authorized == [(CARD_PATH, False), (CARD_PATH, True)]
+    with pytest.raises(ValueError, match="card_token"):
+        make_stub("x", card_token=True)
+
+
+async def test_every_request_is_recorded_without_a_token_required() -> None:
+    stub = make_stub("open")
+    await served(stub, authorization=f"Bearer {ALPHA}")
+    response = await posted(stub, call())
+    assert response.status_code == 200
+    assert stub.record.headers == [(CARD_PATH, True), ("/", False)]
+    assert stub.record.authorized == [(CARD_PATH, False), ("/", False)]
+
+
+async def test_the_json_rpc_route_can_redirect() -> None:
+    response = await posted(make_stub("moved", redirect_rpc_to=ELSEWHERE), call())
+    assert response.status_code == 307
+    assert response.headers["location"] == ELSEWHERE
+
+
+async def test_the_card_can_name_another_host_or_scheme() -> None:
+    def interface(stub: StubAgent) -> str:
+        return stub.card.supported_interfaces[0].url
+
+    assert interface(make_stub("host", card_host="elsewhere.example")) == (
+        "http://elsewhere.example:9999/"
+    )
+    assert interface(make_stub("scheme", card_scheme="https")) == "https://127.0.0.1:9999/"
+    both = make_stub("both", card_host="elsewhere.example", card_scheme="https")
+    _, _, body = await served(both)
+    assert card_of(body)["supportedInterfaces"][0]["url"] == "https://elsewhere.example:9999/"
+    # The stand-in still answers where it is reached.
+    assert (await posted(both, call())).status_code == 200
+
+
+async def test_repeat_token_puts_the_token_in_a_reply_a_status_and_an_error() -> None:
+    stub = make_stub("parrot", token=ALPHA, repeat_token=True)
+    reply = await posted(stub, send("hello"), f"Bearer {ALPHA}")
+    task = reply.json()["result"]["task"]
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert ALPHA in task["artifacts"][0]["parts"][0]["text"]
+    said = [part["text"] for entry in task["history"] for part in entry["parts"]]
+    assert f"Working on it. Token: {ALPHA}" in said
+
+    failed = await posted(stub, send("fail now"), f"Bearer {ALPHA}")
+    status = failed.json()["result"]["task"]["status"]
+    assert status["state"] == "TASK_STATE_FAILED"
+    assert ALPHA in status["message"]["parts"][0]["text"]
+
+    quiet = make_stub("quiet", token=ALPHA)
+    reply = await posted(quiet, send("hello"), f"Bearer {ALPHA}")
+    assert ALPHA not in reply.text

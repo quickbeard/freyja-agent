@@ -54,6 +54,13 @@ export type Agent = {
   pending_tasks: number;
   created_at: string | null;
   updated_at: string | null;
+  /**
+   * Feature 006: the last four characters of the agent's token, or null when it has none.
+   * Absent from a service older than the feature.
+   */
+  token_hint?: string | null;
+  /** Feature 006: what the agent's card asked for at the last reading, or null before one. */
+  credential?: "none" | "bearer" | "other" | null;
 };
 
 export type AgentList = {
@@ -182,6 +189,7 @@ export type CardProblem =
   | "redirect"
   | "too_large"
   | "auth_required"
+  | "credential_missing"
   | "no_text"
   | "no_interface";
 

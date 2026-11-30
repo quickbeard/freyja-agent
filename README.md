@@ -268,7 +268,7 @@ Settings are read from `FREYJA_*` environment variables by `src/freyja_agent/con
 | `FREYJA_MCP_SERVERS` | `{}` | Tool servers as a JSON object; see [Tool servers](docs/tool-servers.md). The default is none. |
 | `FREYJA_MCP_CALL_TIMEOUT_SECONDS` | `30` | Time limit for one tool server call, including connecting. A call over it returns an error result and the run continues. |
 | `FREYJA_MCP_STARTUP_TIMEOUT_SECONDS` | `20` | Time limit per server for connecting and listing its tools at startup. Servers connect concurrently. |
-| `FREYJA_A2A_AGENTS` | `{}` | Agents as a JSON object; see [Agents](docs/agents.md). The default is none. |
+| `FREYJA_A2A_AGENTS` | `{}` | Agents as a JSON object; see [Agents](docs/agents.md). An entry may give the agent's `token`, the bearer token Freyja presents when the agent's card asks for one. The default is none. |
 | `FREYJA_A2A_AGENT_HOSTS` | `[]` | The places beside this machine where agents may be reached, as a JSON list of `host:port` entries, at most 50; see **Agents on other machines** in [Agents](docs/agents.md). Empty accepts agents on this machine only. An entry without a port, with a scheme, a path, or a wildcard, or that names this machine or a loopback, unspecified, or link-local address stops startup. Not `FREYJA_ALLOWED_HOSTS`. |
 | `FREYJA_A2A_CALL_TIMEOUT_SECONDS` | `30` | How long one hand-off, answer, or cancel waits within a run. A task still working at the limit becomes pending. |
 | `FREYJA_A2A_STARTUP_TIMEOUT_SECONDS` | `20` | Time limit per agent for reading its card at startup. Agents start concurrently. A card read asked for through the Agents routes (an add, a move, a check) takes this long at most, and never more than twenty seconds. |

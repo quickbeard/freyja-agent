@@ -325,7 +325,7 @@ A card that asks for any credential is still refused as today: no token exists y
 
 ### Tests for User Story 1
 
-- [ ] T025 [P] [US1] Extend `tests/a2a_stub.py` (R15):
+- [X] T025 [P] [US1] Extend `tests/a2a_stub.py` (R15):
   - **`make_stub(token=None, card_token=False, redirect_rpc_to=None, card_host=None, card_scheme=None, repeat_token=False)`**:
     - with `token` set, every JSON-RPC request without `Authorization: Bearer <token>` is answered 401, and with `card_token` the card too;
     - the card then declares an HTTP bearer scheme and requires it.
@@ -335,7 +335,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - **`repeat_token`** puts the received token into a reply, a working status's message, and an error.
   - **As a process**, `--token` and `--host`. The stand-in prints each request's path and "with Authorization" or "without", never the value.
   - **`tests/test_a2a_stub_cards.py`** covers the new card shapes.
-- [ ] T026 [P] [US1] Extend `tests/test_agent_hosts.py` for an entry's token (FR-006, FR-007, R9). Each refusal stops startup with an error that names the agent and holds no part of the token:
+- [X] T026 [P] [US1] Extend `tests/test_agent_hosts.py` for an entry's token (FR-006, FR-007, R9). Each refusal stops startup with an error that names the agent and holds no part of the token:
   - a token of 15 characters;
   - one of 4,097;
   - one with a space, with a tab, or with a non-ASCII character;
@@ -344,7 +344,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - with `FREYJA_A2A_SERVER=true` and a caller whose token is `sk-recognizable-key-0001`, an agent with that token.
 
   With the feature off, the same token is accepted, since no caller is in force.
-- [ ] T027 [P] [US1] Write `tests/test_agent_credentials.py` for `card_credential` (FR-012, R5).
+- [X] T027 [P] [US1] Write `tests/test_agent_credentials.py` for `card_credential` (FR-012, R5).
   - **Answers `none`**:
     - no requirement;
     - a declared bearer scheme not required;
@@ -365,7 +365,7 @@ A card that asks for any credential is still refused as today: no token exists y
     - bearer and an API key together in one alternative;
     - a skill that requires an API key.
   - **A v0.3 card** parsed by the SDK, with `security` and a skill's `security`, gives the same answers.
-- [ ] T028 [P] [US1] Extend `tests/test_agent_credentials.py` with the stand-in (FR-013, FR-014, FR-015, FR-025, SC-003, SC-004).
+- [X] T028 [P] [US1] Extend `tests/test_agent_credentials.py` with the stand-in (FR-013, FR-014, FR-015, FR-025, SC-003, SC-004).
   - **An environment agent with `token=KEY` and a stand-in that asks for it**: its record shows the header on the hand-off's `message/send` and `message/stream`, an answer, a cancel, the hand-off's `tasks/get` polling, the worker's `tasks/get`, and `_already_ended`, and shows no header on the card request.
   - **The same agent with a stand-in that asks for none**: no request carries a header. `GET /agents` gives `token_hint` `0001` and `credential` `none`.
   - **A stand-in that asks for a token while none is configured**: the agent is unreachable with `credential_missing`, and only the card was requested.
@@ -375,7 +375,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - **A check and an add** read the card and nothing else, also with `HTTPS_PROXY` and `HTTP_PROXY` set, which no request goes through (FR-025).
   - **The warning of FR-019**: an environment agent with a token at `http://remote-agents.example:9443` logs it at start, naming the agent and holding neither the host nor the token.
   - **A stand-in that starts asking for a token between two connects** is not sent one before the second connect, and is unusable after it when no token is configured.
-- [ ] T029 [P] [US1] Write `tests/test_agent_tokens_nowhere.py` (FR-020, FR-021, SC-005).
+- [X] T029 [P] [US1] Write `tests/test_agent_tokens_nowhere.py` (FR-020, FR-021, SC-005).
   - **Setup**:
     - an environment agent with `KEY` at the recognizable host;
     - a stand-in with `repeat_token=True`;
@@ -395,19 +395,19 @@ A card that asks for any credential is still refused as today: no token exists y
     - no `KEY` beyond `0001`, and `0001` only in `token_hint`;
     - a token that straddles position 2,000 of a progress text leaves no part of itself (FR-021);
     - the progress kept is cut after the removal.
-- [ ] T030 [P] [US1] Extend `tests/test_addresses.py` for token groups (R11):
+- [X] T030 [P] [US1] Extend `tests/test_addresses.py` for token groups (R11):
   - `TOKENS.set("callers", ...)` and `TOKENS.set("agents", ...)` are kept apart;
   - `Callers.forget()` leaves the agents' group;
   - the replacement texts are `[caller token]` and `[agent token]`;
   - `install_log_scrubber` cleans a record when only the agents' group is filled.
-- [ ] T031 [P] [US1] Extend `tests/test_agents_approval.py` and `tests/test_agents_mode.py` (FR-024, SC-008). Run the existing cases of the orchestrator, the subagent, a background run, a console run, and a caller's thread with a remote agent with a token beside a local one of the same own mode. Whether each pauses is the same.
-- [ ] T032 [P] [US1] Change `tests/test_agent_cards.py`, and update `web/e2e/api.ts`'s sentence constant (R18), for these FR-028 exceptions:
+- [X] T031 [P] [US1] Extend `tests/test_agents_approval.py` and `tests/test_agents_mode.py` (FR-024, SC-008). Run the existing cases of the orchestrator, the subagent, a background run, a console run, and a caller's thread with a remote agent with a token beside a local one of the same own mode. Whether each pauses is the same.
+- [X] T032 [P] [US1] Change `tests/test_agent_cards.py`, and update `web/e2e/api.ts`'s sentence constant (R18), for these FR-028 exceptions:
   - `auth_required`'s new sentence;
   - a card that declares and does not require a credential is now usable.
 
 ### Implementation for User Story 1
 
-- [ ] T033 [US1] Add `token: SecretStr | None = None` to `A2aAgentConfig` in `src/freyja_agent/config.py`.
+- [X] T033 [US1] Add `token: SecretStr | None = None` to `A2aAgentConfig` in `src/freyja_agent/config.py`.
   - The rule is `CALLER_TOKEN`, renamed `TOKEN` and kept as an alias under the old name.
   - The `Settings` validator of T012 also refuses:
     - a token that breaks the rule;
@@ -415,24 +415,24 @@ A card that asks for any credential is still refused as today: no token exists y
     - a token equal to a caller's in force, compared with `hmac.compare_digest`.
 
   Errors name the agent and the rule (FR-006, FR-007, R9).
-- [ ] T034 [P] [US1] Implement T025's additions in `tests/a2a_stub.py`, with `--token` and `--host` in `main()`.
-- [ ] T035 [P] [US1] Create `src/freyja_agent/delegates/agent_tokens.py` with:
+- [X] T034 [P] [US1] Implement T025's additions in `tests/a2a_stub.py`, with `--token` and `--host` in `main()`.
+- [X] T035 [P] [US1] Create `src/freyja_agent/delegates/agent_tokens.py` with:
   - the rule, imported from `config.py` (`TOKEN`);
   - `token_hint(token)`, the last four characters;
   - `equals_a_callers(token, callers)`.
 
   Encryption follows in T066 (R8). Describe it in `src/freyja_agent/delegates/AGENTS.md`.
-- [ ] T036 [US1] In `src/freyja_agent/delegates/agent_cards.py`:
+- [X] T036 [US1] In `src/freyja_agent/delegates/agent_cards.py`:
   - add `card_credential(card)` as R5 gives it;
   - change `card_code` to refuse `other` with `auth_required` and its new sentence, and `bearer` without a token with `credential_missing`;
   - keep the answer on the card read, and add `credential_missing` to `CardCode` and `SENTENCES`, worded as contracts/agents-api.md has it.
-- [ ] T037 [US1] In `src/freyja_agent/delegates/a2a_agents.py`:
+- [X] T037 [US1] In `src/freyja_agent/delegates/a2a_agents.py`:
   - `AgentLink` gains `token` and `credential`;
   - `_card_and_client` passes a `BearerToken` interceptor (a2a-sdk `ClientCallInterceptor`) to `ClientFactory.create` only when `credential == "bearer"` and a token is held. It sets `service_parameters["Authorization"]`;
   - `agent_http_client` gains a request hook that raises when a request carries `Authorization` to a scheme, host, or port other than the configured ones. Its error holds neither (R6).
-- [ ] T038 [US1] In `src/freyja_agent/delegates/addresses.py`, give `TokenScrubber` groups and per-group replacement texts. Update `src/freyja_agent/runtime/callers.py` to `TOKENS.set("callers", ...)` and its `forget()` to clear only that group (R11).
-- [ ] T039 [US1] In `src/freyja_agent/delegates/agent_registry.py`, give each environment agent's link its token, and add every environment agent's token to the `agents` group at start (R11). Log the warning of FR-019 at start for an environment agent with a token at a remote `http` address, naming the agent and holding neither its host nor its token.
-- [ ] T040 [US1] Clean agents' tokens from text (FR-021, R11):
+- [X] T038 [US1] In `src/freyja_agent/delegates/addresses.py`, give `TokenScrubber` groups and per-group replacement texts. Update `src/freyja_agent/runtime/callers.py` to `TOKENS.set("callers", ...)` and its `forget()` to clear only that group (R11).
+- [X] T039 [US1] In `src/freyja_agent/delegates/agent_registry.py`, give each environment agent's link its token, and add every environment agent's token to the `agents` group at start (R11). Log the warning of FR-019 at start for an environment agent with a token at a remote `http` address, naming the agent and holding neither its host nor its token.
+- [X] T040 [US1] Clean agents' tokens from text (FR-021, R11):
   - in `src/freyja_agent/delegates/a2a_agents.py`:
     - `describe`, tokens before the cut;
     - `progress_text` and `kept_progress`, tokens before the 2,000-character cut and before the comparison of 008 FR-003;
@@ -442,21 +442,21 @@ A card that asks for any credential is still refused as today: no token exists y
   - in `src/freyja_agent/runtime/unattended.py`, `_scrubbed`;
   - in the list of threads (`runtime/unattended.py` `_ended`, `api/thread_index.py`);
   - in `src/freyja_agent/api/received.py`, `ReceivedTasks.clean`, both groups.
-- [ ] T041 [US1] Add `token_hint` and `credential` to `Agent` in `src/freyja_agent/api/schemas.py`, filled for environment and saved agents in `src/freyja_agent/api/agents.py`. Saved agents give null until request 4.
+- [X] T041 [US1] Add `token_hint` and `credential` to `Agent` in `src/freyja_agent/api/schemas.py`, filled for environment and saved agents in `src/freyja_agent/api/agents.py`. Saved agents give null until request 4.
   - Add `credential_missing` to `AgentCheck.reason` and to `agent_unusable`.
   - Write both into `specs/005-web-delegate-agents/contracts/openapi.yaml`, marked "Added by feature 006".
-- [ ] T042 [P] [US1] Give `web/lib/agents.ts`'s `Agent` type `token_hint` and `credential`, and the new reason, so the console's types follow the contract. The console shows them in request 4.
-- [ ] T043 [US1] Document the entry's `token` in `.env.example`, `docs/agents.md`, the README's Configuration table, and `specs/003-a2a-agent-delegation/contracts/agent-config.md`:
+- [X] T042 [P] [US1] Give `web/lib/agents.ts`'s `Agent` type `token_hint` and `credential`, and the new reason, so the console's types follow the contract. The console shows them in request 4.
+- [X] T043 [US1] Document the entry's `token` in `.env.example`, `docs/agents.md`, the README's Configuration table, and `specs/003-a2a-agent-delegation/contracts/agent-config.md`:
   - when it is sent;
   - that a card asking for one is now usable with it;
   - `auth_required`'s new meaning.
-- [ ] T044 [US1] Run the whole suite, `pnpm test`, and `tests/test_agents_md.py`.
+- [X] T044 [US1] Run the whole suite, `pnpm test`, and `tests/test_agents_md.py`.
 - [ ] T045 [US1] Have an independent reviewer read the diff as the standing rules give it. Ask:
   - whether any request can carry the token to a card, another origin, a redirect, or an agent whose card asks for none;
   - whether any text the service keeps or gives can hold a token;
   - whether `Callers` and agents can erase each other's tokens.
-- [ ] T046 [US1] Walk quickstart.md section 1 and section 2 steps 2 to 4 by hand on a check instance by the standing rules, with their ports in place of the quickstart's, and correct the quickstart where it differs.
-- [ ] T047 [US1] Record in plan.md the names chosen and anything built differently.
+- [X] T046 [US1] Walk quickstart.md section 1 and section 2 steps 2 to 4 by hand on a check instance by the standing rules, with their ports in place of the quickstart's, and correct the quickstart where it differs.
+- [X] T047 [US1] Record in plan.md the names chosen and anything built differently.
 
 **Checkpoint**: request 2, the MVP. A deployment hands work to an agent on another host with its token, which is sent only when the card asks, only to its agent, and is found nowhere.
 

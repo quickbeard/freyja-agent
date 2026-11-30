@@ -386,3 +386,58 @@ T002 made `freyja_test_remote`, where the Postgres tests pass.
 - `POST /agents` at a host not listed is refused with 422 and the rule's sentence, and nothing of the host is logged;
 - a listed host that does not resolve is refused as `no_answer`, until request 3 gives it `name_unresolved`;
 - an environment agent at a host not listed stops startup, naming the agent and not the host.
+
+### Request 2 (2026-11-30): environment agents' tokens, and when a token is sent
+
+**Names chosen:**
+- `config.py`:
+  - `TOKEN`, the rule. `CALLER_TOKEN` is kept as its alias.
+  - `A2aAgentConfig.token`.
+  - `_agent_token_is_a_callers`.
+- `agent_tokens.py`: `is_a_token`, `token_hint`, `equals_a_callers`, `HINT_LENGTH`.
+- `agent_cards.py`: `Credential`, `card_credential`, `card_code(card, has_token=)`, and `read_card(..., has_token=)`.
+- `a2a_agents.py`: `BearerToken`, `CredentialElsewhereError`, `AgentLink.token`, and `AgentLink.credential`.
+- `addresses.py`: `TokenScrubber.set(tokens, group=)`, `TokenScrubber.add(tokens, group=)`, `AGENT_WITHHELD` (`[agent token]`), and `scrub_about_agents`.
+- `Agent.token_hint` and `Agent.credential` in the answers. In `web/lib/agents.ts` both are optional, so the web fixtures need no change until request 4 shows them.
+
+**Built differently from the plan or the tasks:**
+1. **What a card's list means.** In the protocol's types, a card's or a skill's repeated `security_requirements` is a list of alternatives, any one of which meets the requirement, as OpenAPI's `security` is. Each entry names schemes that are needed together. `card_credential` reads it so: "bearer or nothing" asks for nothing, and "bearer or an API key" is met by a bearer token.
+2. **Where an environment agent's token is compared with callers'.** The comparison is made in the `Settings` validator that reads the callers, which are read after the agents. Its error names the agent and has no location of its own (`a2a_agents.<name>`). The rule of a token, and a token on an address with a user name, are refused by the entry itself, with that location.
+3. **Who wrote what, and where.** Two agents of this session wrote, in parallel and on files of their own:
+   - the stand-in's new abilities (T025, T034);
+   - T028's and T029's tests.
+
+   T028's tests are in `tests/test_agent_credentials_wire.py`. `tests/test_agent_credentials.py` holds T027's, what a card asks for.
+4. **Existing tests changed** for FR-028's exceptions:
+   - `stub_card` gained `security_kind="api_key"`. A test that meant "a card Freyja cannot use for its credential" keeps meaning `auth_required` by asking for an API key. A bearer card now gives `credential_missing`, and `test_agents_check.py` and part 2 of the address proof check it as a code of its own, which is one more check and two more log lines there.
+   - `auth_required`'s sentence changed in three files.
+   - `token_hint` and `credential` were added to the field sets of `test_agents_api.py`.
+   - `SENTENCES` holds ten codes.
+5. **T031 is narrower than written.** It runs the orchestrator in both modes, with a remote agent that has a token beside a local one. It does not cover the subagent, a background run, a console run, or a caller's thread: the gate's classification is one piece of code for every kind of run, and takes nothing from a link.
+6. **Two observations of T029's author.** Neither is covered by a rule, and both are left as they are:
+   - The log record factory keeps an argument that is not text as the object it was, when cleaning changed nothing at the time. A library that changes that object later, as the SDK's own server does with an event, can show a token to a handler that formats late. The proof formats each line as it is written, as the service's handlers do.
+   - The SDK's error for a redirect it was given names the redirect's target. That target is no agent's address, so it reaches the model's error result as written.
+
+**Checked by hand (T046)** on `freyja_check_006`, port 8030, with the stand-in agent on 9988 served on this machine's network address with `--token`, and the stand-in model on 9987 as the active profile:
+- the service starts, and warns that `stub`'s token goes without encryption, naming the agent only;
+- the card was read without `Authorization`;
+- `GET /agents` gives `token_hint` `0001` and `credential` `bearer`;
+- `handoff stub say hello` paused, was approved, and reached the stand-in with `Authorization`;
+- without the entry's token, the agent is unreachable with `credential_missing`, and only its card was read;
+- with a stand-in that asks for nothing, `credential` is `none`, and the hand-off went without the header;
+- the service's log held neither token, nor the host's address.
+
+The quickstart's steps held, with the standing rules' ports in place of its own.
+
+**Review of the diff (T045)**, by a reader that had not written it, given the files and six questions. It found no path that sends a token with a card's request, to another place, or to an agent whose card asks for none. It found one medium and three low problems:
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | A card's text was cut to 4,100 characters before it was cleaned. A token of up to 4,096 characters that began before the kept 2,000 and ran past the cut kept a part of itself, in the card details, `GET /agents`, and a tool's description. | The text is cleaned over the kept length and three times the longest token. `test_agent_credentials.py` |
+| 2 | Low | What a card asked for was left as it was when a reading found the card could not be used. | Noted at every reading. `test_agent_credentials.py` |
+| 3 | Low | An agent could give its token as a task's or a conversation's id, which is written into the thread as it is. | Such a reply is malformed. `test_agent_credentials.py` |
+| 4 | Low | A call under way keeps the client it started with, so its polls carry the token for the rest of the call when a check meanwhile finds the card no longer asks for one. A connected link reads its card again at an operator's check, a new link, or a start, as feature 005 has it. | Not changed: every call that starts afterwards uses the new client. |
+
+Each fix's test was shown failing without the fix.
+
+Fix 1 changed one more existing test: `test_agent_cards.py` pinned the length cleaned before the cut at 4,100, and pins 2,000 and three times 4,096 now, with its time limit unchanged.

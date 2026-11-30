@@ -33,7 +33,9 @@ SKILL_LIMIT = 50
 TAG_LIMIT = 50
 # How much of a text is cleaned of addresses before it is cut: the kept length, and room for
 # the longest address that could start inside it.
-_CLEANED = TEXT_LIMIT + 2100
+# Feature 006: room for a whole token, of up to 4,096 characters and in its longest encoded
+# form, past the kept length, so no part of one is cut away from what removes it (FR-021).
+_CLEANED = TEXT_LIMIT + 3 * 4096
 
 CardCode = Literal[
     "no_answer",
@@ -43,6 +45,7 @@ CardCode = Literal[
     "redirect",
     "too_large",
     "auth_required",
+    "credential_missing",
     "no_text",
     "no_interface",
 ]
@@ -56,7 +59,10 @@ SENTENCES: dict[CardCode, str] = {
     "unreadable": "The agent's card could not be read.",
     "redirect": "The address answered with a redirect, which is not followed.",
     "too_large": "The agent's card is larger than one megabyte.",
-    "auth_required": "The agent's card requires authentication, which is out of scope.",
+    # Since feature 006 (FR-016): a card that asks for a kind of credential Freyja does not
+    # have, and one that asks for a bearer token while the agent has none.
+    "auth_required": "The agent asks for a kind of credential Freyja does not have.",
+    "credential_missing": "The agent asks for a bearer token, and none is configured for it.",
     "no_text": "The agent's card does not accept text messages.",
     "no_interface": "The agent's card offers no JSON-RPC interface.",
 }
@@ -162,10 +168,58 @@ class AgentCardSummary:
         )
 
 
-def card_code(card: AgentCard) -> CardCode | None:
-    """Which of the three checks a card fails, or None (FR-007, 003 research R3)."""
-    if card.security_requirements or card.security_schemes:
+# What a card asks of the one who calls its agent (feature 006, FR-012, research R5).
+Credential = Literal["none", "bearer", "other"]
+
+
+def _met_by(alternative: Any, card: AgentCard) -> Credential:
+    """What one alternative of a requirement is met with: nothing, a bearer token, or
+    something else. An alternative names schemes, all of which are needed together."""
+    names = list(alternative.schemes)
+    if not names:
+        return "none"
+    if len(names) > 1 or names[0] not in card.security_schemes:
+        return "other"
+    scheme = card.security_schemes[names[0]]
+    if scheme.WhichOneof("scheme") != "http_auth_security_scheme":
+        return "other"
+    return "bearer" if scheme.http_auth_security_scheme.scheme.lower() == "bearer" else "other"
+
+
+def card_credential(card: AgentCard) -> Credential:
+    """What a card asks for (FR-012): ``none`` when every requirement it states, for the
+    agent and for each of its skills, can be met with nothing; ``bearer`` when every one can
+    be met with nothing or with a bearer token, and one cannot with nothing; ``other`` in
+    every other case. A scheme the card describes and no requirement names counts for
+    nothing."""
+    # The card's list, and each skill's, is one requirement: its entries are alternatives,
+    # any one of which meets it, and an entry names the schemes it needs together.
+    requirements = [list(card.security_requirements)]
+    requirements += [list(skill.security_requirements) for skill in card.skills]
+    asks: Credential = "none"
+    for alternatives in requirements:
+        if not alternatives:
+            continue
+        met = {_met_by(alternative, card) for alternative in alternatives}
+        if "none" in met:
+            continue
+        if "bearer" not in met:
+            return "other"
+        asks = "bearer"
+    return asks
+
+
+def card_code(card: AgentCard, *, has_token: bool = False) -> CardCode | None:
+    """Which of the checks a card fails, or None (FR-007, 003 research R3; 006 FR-012).
+
+    ``has_token`` says whether a token is configured for the agent: a card that asks for a
+    bearer token can be used only then.
+    """
+    credential = card_credential(card)
+    if credential == "other":
         return "auth_required"
+    if credential == "bearer" and not has_token:
+        return "credential_missing"
     modes = list(card.default_input_modes)
     if modes and not any(mode.startswith("text/") for mode in modes):
         return "no_text"
@@ -176,7 +230,8 @@ def card_code(card: AgentCard) -> CardCode | None:
 
 # The same three checks as feature 003 words them in a startup error.
 _STARTUP_WORDS: dict[CardCode, str] = {
-    "auth_required": "its card requires authentication, which is out of scope",
+    "auth_required": "it asks for a kind of credential Freyja does not have",
+    "credential_missing": "it asks for a bearer token, and none is configured for it",
     "no_text": "its card does not accept text messages",
     "no_interface": "its card offers no JSON-RPC interface",
 }
@@ -188,7 +243,9 @@ def card_problem(card: AgentCard) -> str | None:
     return _STARTUP_WORDS[code] if code is not None else None
 
 
-async def read_card(http: httpx.AsyncClient, address: str, *, limit: float) -> AgentCard:
+async def read_card(
+    http: httpx.AsyncClient, address: str, *, limit: float, has_token: bool = False
+) -> AgentCard:
     """Read and check the card at ``address`` within ``limit`` seconds.
 
     One ``GET`` of the well-known path under the address, with ``http``, the client of the
@@ -222,7 +279,7 @@ async def read_card(http: httpx.AsyncClient, address: str, *, limit: float) -> A
     card = _parsed(body)
     if card is None:
         raise CardError("unreadable")
-    code = card_code(card)
+    code = card_code(card, has_token=has_token)
     if code is not None:
         raise CardError(code)
     return card

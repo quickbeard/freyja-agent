@@ -1,9 +1,11 @@
 """A stand-in A2A agent for the suite, built with the SDK's own server classes (003 research R16).
 
 The suite serves it inside the test process through ``tests.asgi_stream``; run as a module it
-serves on the loopback interface for the transport test and the quickstart:
+serves on the loopback interface for the transport test and the quickstart, or on another
+interface with ``--host``, and with ``--token`` it requires that bearer token (feature 006):
 
     uv run python -m tests.a2a_stub --http 9998
+    uv run python -m tests.a2a_stub --http 9998 --host 192.168.1.5 --token sk-recognizable-key-0001
 
 It records every message and every cancel it receives, and behaves by a keyword at the start of
 the message text:
@@ -47,18 +49,29 @@ Feature 005 reads a card under limits, so the card can also be made large (``ski
 would be: any bytes with any status (``card_body``, ``card_status``), the body compressed
 whatever the request asked for (``card_encoding``), or sent with no length announced
 (``card_chunked``).
+
+Feature 006 (research R15) sends a bearer token to an agent whose card asks for one. With
+``token`` the card requires an HTTP bearer scheme and every JSON-RPC request without
+``Authorization: Bearer <token>`` is answered 401, the card's too with ``card_token``. The
+stand-in notes each request's path and whether it carried an ``Authorization`` header
+(``StubRecord.headers``) and whether that header was the expected one (``StubRecord.authorized``),
+compared and never kept as text; served by hand it prints the same, never the value.
+``redirect_rpc_to`` answers the JSON-RPC route with a 307, ``card_host`` and ``card_scheme``
+make the card's interface name another place, and ``repeat_token`` puts the bearer token it
+received into its reply, its first working status, and the failure of a ``fail`` task.
 """
 
 import argparse
 import asyncio
 import gzip
+import hmac
 import json
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from a2a.helpers import (
@@ -86,6 +99,7 @@ from a2a.types import (
     AgentCard,
     AgentInterface,
     AgentSkill,
+    APIKeySecurityScheme,
     HTTPAuthSecurityScheme,
     SecurityRequirement,
     SecurityScheme,
@@ -127,6 +141,11 @@ class StubRecord:
     cancels: list[str] = field(default_factory=list)
     # The hand-over count each cancel request carried, None for one that carried none.
     cancel_hops: list[Any] = field(default_factory=list)
+    # Every request, card and JSON-RPC alike, as (path, whether it carried an Authorization
+    # header), and as (path, whether that header was ``Bearer <token>``, False when the
+    # stand-in requires no token). The header's text is never kept (feature 006).
+    headers: list[tuple[str, bool]] = field(default_factory=list)
+    authorized: list[tuple[str, bool]] = field(default_factory=list)
 
 
 def hops_of(metadata: Any) -> Any:
@@ -136,6 +155,23 @@ def hops_of(metadata: Any) -> Any:
     if isinstance(found, float) and found.is_integer():
         return int(found)
     return found
+
+
+BEARER = "bearer "
+# What a refused request is answered with: a fixed text that never repeats the header.
+UNAUTHORIZED = b"The stand-in requires its bearer token."
+
+
+def received_token(context: RequestContext) -> str | None:
+    """The bearer token a request carried, from the headers the SDK put in its call context;
+    None when it carried none."""
+    headers = context.call_context.state.get("headers", {}) if context.call_context else {}
+    header = next(
+        (value for name, value in headers.items() if name.lower() == "authorization"), None
+    )
+    if not isinstance(header, str) or not header.lower().startswith(BEARER):
+        return None
+    return header[len(BEARER) :].strip()
 
 
 def _parts(message: Any) -> list[tuple[str, str | None, dict[str, Any]]]:
@@ -171,10 +207,13 @@ class _Executor(AgentExecutor):
             sys.stdout.flush()
         keyword, _, rest = text.strip().partition(" ")
         keyword = keyword.rstrip(":").lower()
+        # With ``repeat_token``, what the stand-in says repeats the bearer token it received.
+        token = received_token(context) if self.stub.repeat_token else None
+        repeated = f" Token: {token}" if token is not None else ""
 
         if keyword == "message":
             await event_queue.enqueue_event(
-                new_text_message(f"Direct reply: {rest}", context_id=context.context_id)
+                new_text_message(f"Direct reply: {rest}{repeated}", context_id=context.context_id)
             )
             return
 
@@ -200,12 +239,13 @@ class _Executor(AgentExecutor):
             if keyword == "slow":
                 await working(self.stub.working_text)
                 await asyncio.sleep(float(rest.split()[0].rstrip(":")))
-            await updater.add_artifact(parts=[new_text_part(f"Answered: {text}")])
+            await updater.add_artifact(parts=[new_text_part(f"Answered: {text}{repeated}")])
             await updater.complete()
             return
 
-        await working(self.stub.working_text)
-        if await self._ended(keyword, updater, say):
+        first = self.stub.working_text
+        await working(first + repeated if first is not None and repeated else first)
+        if await self._ended(keyword, updater, say, repeated):
             return
         if keyword == "progress":
             for step in range(1, int(rest.split()[0]) + 1):
@@ -230,7 +270,7 @@ class _Executor(AgentExecutor):
             if ending == "cancel":
                 await updater.cancel(message=say("The stub canceled this task itself."))
                 return
-            if await self._ended(ending, updater, say):
+            if await self._ended(ending, updater, say, repeated):
                 return
         if keyword == "chunks":
             # One artifact id throughout: the draft is replaced, and the chunks are appended.
@@ -260,7 +300,7 @@ class _Executor(AgentExecutor):
                 new_url_part("https://files.example/report.pdf", media_type="application/pdf"),
             ]
         else:
-            parts = [new_text_part(f"Received in context {task.context_id}: {text}")]
+            parts = [new_text_part(f"Received in context {task.context_id}: {text}{repeated}")]
         await updater.add_artifact(parts=parts)
         await updater.complete()
 
@@ -314,12 +354,16 @@ class _Executor(AgentExecutor):
             with stub.lock:
                 stub.holding.pop(task_id, None)
 
-    async def _ended(self, keyword: str, updater: TaskUpdater, say: Any) -> bool:
-        """End the task the way ``keyword`` asks, if it names an ending; True when it did."""
+    async def _ended(
+        self, keyword: str, updater: TaskUpdater, say: Any, repeated: str = ""
+    ) -> bool:
+        """End the task the way ``keyword`` asks, if it names an ending; True when it did.
+
+        ``repeated`` is added to a failure's text, so ``repeat_token`` reaches an error."""
         if keyword == "ask":
             await updater.requires_input(message=say(self.stub.question))
         elif keyword == "fail":
-            await updater.failed(message=say("The stub failed this task on purpose."))
+            await updater.failed(message=say(f"The stub failed this task on purpose.{repeated}"))
         elif keyword == "reject":
             await updater.reject(message=say("The stub does not take this task."))
         elif keyword == "auth":
@@ -377,6 +421,9 @@ def stub_card(
     url: str = DEFAULT_URL,
     streaming: bool = True,
     security: bool = False,
+    # Feature 006: what ``security`` requires: an HTTP bearer token, which Freyja presents when
+    # it has one, or an API key in a header, which it never has.
+    security_kind: Literal["bearer", "api_key"] = "bearer",
     input_modes: tuple[str, ...] = ("text/plain",),
     binding: str = "JSONRPC",
     skills: bool = True,
@@ -440,14 +487,39 @@ def stub_card(
             else []
         ),
     )
-    if security:
-        card.security_schemes["bearer"].CopyFrom(
-            SecurityScheme(http_auth_security_scheme=HTTPAuthSecurityScheme(scheme="bearer"))
-        )
-        card.security_requirements.append(
-            SecurityRequirement(schemes={"bearer": StringList(list=[])})
-        )
+    if security and security_kind == "api_key":
+        _require_api_key(card)
+    elif security:
+        _require_bearer(card)
     return card
+
+
+def _require_bearer(card: AgentCard) -> None:
+    """Declare an HTTP bearer scheme on the card and require it."""
+    card.security_schemes["bearer"].CopyFrom(
+        SecurityScheme(http_auth_security_scheme=HTTPAuthSecurityScheme(scheme="bearer"))
+    )
+    card.security_requirements.append(SecurityRequirement(schemes={"bearer": StringList(list=[])}))
+
+
+def _require_api_key(card: AgentCard) -> None:
+    """Declare an API key in a header on the card and require it: a credential Freyja does
+    not have (feature 006, FR-012)."""
+    card.security_schemes["key"].CopyFrom(
+        SecurityScheme(
+            api_key_security_scheme=APIKeySecurityScheme(location="header", name="X-Api-Key")
+        )
+    )
+    card.security_requirements.append(SecurityRequirement(schemes={"key": StringList(list=[])}))
+
+
+def _moved(url: str, host: str | None, scheme: str | None) -> str:
+    """``url`` with its host name and its scheme replaced where given; the port is kept."""
+    parts = urlsplit(url)
+    netloc = parts.netloc
+    if host is not None:
+        netloc = host if parts.port is None else f"{host}:{parts.port}"
+    return parts._replace(netloc=netloc, scheme=scheme or parts.scheme).geturl()
 
 
 @dataclass
@@ -473,6 +545,12 @@ class StubAgent:
     lock: threading.Lock = field(default_factory=threading.Lock)
     # Whether each message is written to the terminal, as when served by hand.
     echo: bool = False
+    # The bearer token the stand-in requires, and whether its card requires it too
+    # (feature 006); whether what it says repeats the bearer token it received.
+    token: str | None = None
+    card_token: bool = False
+    repeat_token: bool = False
+    rpc_path: str = "/"
 
     def release(self) -> None:
         """Let every ``hold`` task finish.
@@ -545,6 +623,51 @@ class StubAgent:
             await asyncio.sleep(0.005)
 
 
+class _Guard:
+    """The stand-in's ASGI app behind a check of each request's ``Authorization`` header.
+
+    Every request is noted in the record, path and whether the header was present and
+    expected; the header is compared and never kept. With a token, a JSON-RPC request, and
+    with ``card_token`` a card request, without the expected header is answered 401.
+    """
+
+    def __init__(self, stub: StubAgent, inner: Any) -> None:
+        self.stub = stub
+        self.inner = inner
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        stub = self.stub
+        path = scope["path"]
+        header = next(
+            (value for name, value in scope["headers"] if name.lower() == b"authorization"), None
+        )
+        expected = f"Bearer {stub.token}".encode() if stub.token is not None else None
+        allowed = (
+            expected is not None and header is not None and hmac.compare_digest(header, expected)
+        )
+        stub.record.headers.append((path, header is not None))
+        stub.record.authorized.append((path, allowed))
+        if stub.echo:
+            sys.stdout.write(
+                f"{path} {'with Authorization' if header is not None else 'without'}\n"
+            )
+            sys.stdout.flush()
+        guarded = path == stub.rpc_path or (stub.card_token and path == CARD_PATH)
+        if stub.token is not None and guarded and not allowed:
+            refused = Response(
+                UNAUTHORIZED,
+                status_code=401,
+                media_type="text/plain",
+                headers={"www-authenticate": "Bearer"},
+            )
+            await refused(scope, receive, send)
+            return
+        await self.inner(scope, receive, send)
+
+
 class _Handler(DefaultRequestHandler):
     """The SDK's handler, which also keeps what each cancel request carried (feature 009):
     the executor is not given a cancel's request."""
@@ -568,6 +691,12 @@ def make_stub(
     card_status: int = 200,
     card_encoding: str | None = None,
     card_chunked: bool = False,
+    token: str | None = None,
+    card_token: bool = False,
+    redirect_rpc_to: str | None = None,
+    card_host: str | None = None,
+    card_scheme: str | None = None,
+    repeat_token: bool = False,
 ) -> StubAgent:
     """Build a stand-in agent. Its JSON-RPC endpoint is at the path its card advertises.
 
@@ -576,6 +705,13 @@ def make_stub(
     body, the card's own unless ``card_body`` is given, compressed and marked as such, whether
     or not the request accepts that. ``card_chunked`` sends the body in pieces with no length
     announced. None of the four goes with ``redirect_card_to``, which serves no body.
+
+    Feature 006: with ``token`` the card requires an HTTP bearer scheme and a JSON-RPC request
+    without ``Authorization: Bearer <token>`` is answered 401, a card request too with
+    ``card_token``. ``redirect_rpc_to`` answers the JSON-RPC route with a 307 to that address.
+    ``card_host`` and ``card_scheme`` make the card's interface name that host and scheme,
+    the port and the path kept. ``repeat_token`` puts the bearer token each message carried
+    into the reply, the first working status, and a ``fail`` task's failure.
     """
     if card_encoding not in (None, "gzip"):
         raise ValueError(f"unknown card_encoding: {card_encoding}")
@@ -584,10 +720,32 @@ def make_stub(
     )
     if replaced and redirect_card_to is not None:
         raise ValueError("redirect_card_to serves no body: give it no card_* option")
+    if card_token and token is None:
+        raise ValueError("card_token needs a token")
     card = card or stub_card(name)
+    rpc_path = urlsplit(card.supported_interfaces[0].url).path or "/"
+    moved = card_host is not None or card_scheme is not None
+    if (token is not None and "bearer" not in card.security_schemes) or moved:
+        # A copy, so the card a test passed in stays as it was.
+        given, card = card, AgentCard()
+        card.CopyFrom(given)
+        if token is not None and "bearer" not in card.security_schemes:
+            _require_bearer(card)
+        if moved:
+            interface = card.supported_interfaces[0]
+            interface.url = _moved(interface.url, card_host, card_scheme)
     record = StubRecord()
     task_store = InMemoryTaskStore()
-    stub = StubAgent(app=None, card=card, record=record, task_store=task_store)
+    stub = StubAgent(
+        app=None,
+        card=card,
+        record=record,
+        task_store=task_store,
+        token=token,
+        card_token=card_token,
+        repeat_token=repeat_token,
+        rpc_path=rpc_path,
+    )
     handler = _Handler(
         stub,
         agent_executor=_Executor(stub),
@@ -599,7 +757,6 @@ def make_stub(
             else None
         ),
     )
-    rpc_path = urlsplit(card.supported_interfaces[0].url).path or "/"
     if redirect_card_to is not None:
         card_routes = [
             Route(CARD_PATH, lambda _request: RedirectResponse(redirect_card_to, status_code=307))
@@ -625,22 +782,36 @@ def make_stub(
         card_routes = [Route(CARD_PATH, served)]
     else:
         card_routes = create_agent_card_routes(card)
-    stub.app = Starlette(routes=[*card_routes, *create_jsonrpc_routes(handler, rpc_path)])
+    if redirect_rpc_to is not None:
+        target = redirect_rpc_to
+        rpc_routes = [
+            Route(
+                rpc_path,
+                lambda _request: RedirectResponse(target, status_code=307),
+                methods=["POST"],
+            )
+        ]
+    else:
+        rpc_routes = create_jsonrpc_routes(handler, rpc_path)
+    stub.app = _Guard(stub, Starlette(routes=[*card_routes, *rpc_routes]))
     return stub
 
 
 def main() -> None:
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Serve the stand-in A2A agent on loopback.")
+    parser = argparse.ArgumentParser(description="Serve the stand-in A2A agent.")
     parser.add_argument("--http", type=int, required=True, metavar="PORT")
+    parser.add_argument("--host", default="127.0.0.1", help="the interface to listen on")
+    parser.add_argument("--token", default=None, help="the bearer token to require")
     parser.add_argument("--name", default="stub")
     parser.add_argument("--no-streaming", action="store_true")
     args = parser.parse_args()
-    url = f"http://127.0.0.1:{args.http}/"
-    stub = make_stub(args.name, card=stub_card(args.name, url=url, streaming=not args.no_streaming))
+    url = f"http://{args.host}:{args.http}/"
+    card = stub_card(args.name, url=url, streaming=not args.no_streaming)
+    stub = make_stub(args.name, card=card, token=args.token)
     stub.echo = True
-    uvicorn.run(stub.app, host="127.0.0.1", port=args.http)
+    uvicorn.run(stub.app, host=args.host, port=args.http)
 
 
 if __name__ == "__main__":

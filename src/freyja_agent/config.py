@@ -1,3 +1,4 @@
+import hmac
 import ipaddress
 import json
 import re
@@ -357,6 +358,11 @@ def destination(url: str) -> str:
     return f"//{parts.netloc}{parts.path}"
 
 
+# A token, an agent's (feature 006, FR-006) or a caller's (feature 009): 16 to 4,096
+# characters, each a visible ASCII character, so it can be sent in a header as it is.
+TOKEN = re.compile(r"[!-~]{16,4096}")
+
+
 class A2aAgentConfig(BaseModel):
     """One agent in ``FREYJA_A2A_AGENTS`` (feature 003, contracts/agent-config.md).
 
@@ -369,12 +375,24 @@ class A2aAgentConfig(BaseModel):
     url: str
     # True exempts every hand-off, answer, and cancel to this agent from approval (FR-011).
     read_only: StrictBool = False
+    # The bearer token presented to the agent when its card asks for one (feature 006,
+    # FR-006, FR-007). A secret from the moment it is read: it neither prints nor serializes.
+    token: SecretStr | None = None
 
     @model_validator(mode="after")
     def _placed_address(self) -> Self:
         parts = urlsplit(self.url)
         if parts.scheme not in ("http", "https"):
             raise ValueError("'url' must use http or https")
+        if self.token is not None:
+            if not TOKEN.fullmatch(self.token.get_secret_value()):
+                raise ValueError(
+                    "'token' must be 16 to 4,096 visible ASCII characters, with no space and no "
+                    "control character"
+                )
+            if parts.username is not None or parts.password is not None:
+                # Two credentials for one agent would leave which one is sent to chance.
+                raise ValueError("'url' of an agent with a token must not carry a user name")
         hosts = _HOSTS_BEING_READ.get()
         if hosts is None:
             # Made by the service for a saved agent, which the registry places itself.
@@ -392,7 +410,8 @@ class A2aAgentConfig(BaseModel):
 # A caller's name and token (feature 009, contracts/settings.md "A caller"). A name is in the
 # form agents' names have; a token is what feature 006 calls a token.
 CALLER_NAME = re.compile(SERVER_NAME_PATTERN)
-CALLER_TOKEN = re.compile(r"[!-~]{16,4096}")
+# The rule of a caller's token is the rule of a token (feature 006 named it first).
+CALLER_TOKEN = TOKEN
 LOCAL_CALLER = "local"
 MAX_CALLERS = 20
 
@@ -434,6 +453,26 @@ def _caller_errors(callers: dict[str, A2aCallerConfig]) -> str | None:
                 f"{seen[token]!r}; each caller's token must be its own"
             )
         seen[token] = name
+    return None
+
+
+def _agent_token_is_a_callers(
+    agents: dict[str, A2aAgentConfig], callers: dict[str, A2aCallerConfig]
+) -> str | None:
+    """The agent whose token is a caller's in force, named with the rule; None when none is
+    (feature 006, FR-006). A caller's token lets its holder hand Freyja work, so an agent sent
+    it could call Freyja as that caller. Never names the token or the caller."""
+    tokens = [caller.token.get_secret_value().encode() for caller in callers.values()]
+    for name, agent in agents.items():
+        if agent.token is None:
+            continue
+        mine = agent.token.get_secret_value().encode()
+        # Every caller is compared, whatever an earlier comparison found.
+        if sum(hmac.compare_digest(mine, theirs) for theirs in tokens):
+            return (
+                f"FREYJA_A2A_AGENTS: the token of agent {name!r} is one a caller in "
+                "FREYJA_A2A_SERVER_CALLERS presents; an agent's token must not be a caller's"
+            )
     return None
 
 
@@ -676,6 +715,9 @@ class Settings(BaseSettings):
                 )
             return self
         problem = _caller_errors(self.a2a_server_callers)
+        if problem is not None:
+            raise ValueError(problem)
+        problem = _agent_token_is_a_callers(self.a2a_agents, self.a2a_server_callers)
         if problem is not None:
             raise ValueError(problem)
         if self.a2a_server_url is not None:

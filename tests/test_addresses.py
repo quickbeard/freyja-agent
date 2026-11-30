@@ -744,3 +744,48 @@ def test_a_host_known_at_another_port_leaves_no_port_for_a_later_pass_to_miss() 
     made.mark_saved("https://remote-agents.example:9751")
     assert made.scrub_hosts(once) == f"I am at {ADDRESS} now."
     assert "9751" not in once
+
+
+# Part 7 (feature 006, T030): the token scrubber's two groups (research R11).
+
+
+def test_callers_and_agents_tokens_are_kept_apart_and_replaced_each_by_its_own_text() -> None:
+    from freyja_agent.delegates.addresses import AGENT_WITHHELD, WITHHELD, TokenScrubber
+
+    tokens = TokenScrubber()
+    tokens.set(["sk-recognizable-key-0001"], group="callers")
+    tokens.add(["sk-recognizable-other-0002"], group="agents")
+    text = "a sk-recognizable-key-0001 b sk-recognizable-other-0002"
+    assert tokens.scrub(text) == f"a {WITHHELD} b {AGENT_WITHHELD}"
+    # The callers' group is set anew, as when the service stops; the agents' stays.
+    tokens.set((), group="callers")
+    assert tokens.scrub(text) == f"a sk-recognizable-key-0001 b {AGENT_WITHHELD}"
+    # A token added to the agents' group again, or another, keeps the earlier one.
+    tokens.add(["sk-environment-secret-9f2c"], group="agents")
+    assert tokens.scrub("sk-recognizable-other-0002") == AGENT_WITHHELD
+
+
+def test_forgetting_the_callers_leaves_the_agents_tokens() -> None:
+    from freyja_agent.delegates.addresses import AGENT_WITHHELD, TOKENS
+    from freyja_agent.runtime.callers import Callers
+
+    TOKENS.add(["sk-environment-secret-9f2c"], group="agents")
+    Callers.forget()
+    assert TOKENS.scrub("x sk-environment-secret-9f2c") == f"x {AGENT_WITHHELD}"
+
+
+def test_a_record_is_cleaned_when_only_an_agent_s_token_is_known() -> None:
+    from freyja_agent.delegates import addresses
+
+    before = logging.getLogRecordFactory()
+    saved = addresses.TOKENS
+    addresses.TOKENS = addresses.TokenScrubber()
+    try:
+        logging.setLogRecordFactory(logging.LogRecord)
+        install_log_scrubber(AddressScrubber())
+        addresses.TOKENS.add(["sk-recognizable-other-0002"], group="agents")
+        line = record_of("freyja_agent.test", "sent %s", "sk-recognizable-other-0002")
+    finally:
+        addresses.TOKENS = saved
+        logging.setLogRecordFactory(before)
+    assert line == f"freyja_agent.test sent {addresses.AGENT_WITHHELD}"

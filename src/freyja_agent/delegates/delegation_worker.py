@@ -61,7 +61,7 @@ from freyja_agent.delegates.a2a_agents import (
     state_name,
 )
 from freyja_agent.delegates.a2a_tools import a2a_result_text, record_outcome
-from freyja_agent.delegates.addresses import SCRUBBER
+from freyja_agent.delegates.addresses import scrub_about_agents
 from freyja_agent.delegates.agent_cards import SENTENCES, CardError
 from freyja_agent.runtime.agent_tasks import (
     GIVEN_UP_AGED,
@@ -335,7 +335,7 @@ class DelegationWorker:
     @staticmethod
     def _describe(text: str) -> str:
         """Text about an agent that is safe to log: every known address removed (005 FR-028)."""
-        return SCRUBBER.scrub_hosts(text)[:ERROR_TEXT_LIMIT]
+        return scrub_about_agents(text)[:ERROR_TEXT_LIMIT]
 
     @staticmethod
     def _unchecked(link: AgentLink, task: AgentTaskRecord, why: str) -> None:

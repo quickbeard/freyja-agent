@@ -44,13 +44,14 @@ from freyja_agent.api.schemas import (
 )
 from freyja_agent.config import NOT_PLACED, destination, is_placed
 from freyja_agent.delegates.a2a_agents import AgentCardSummary, AgentLink
-from freyja_agent.delegates.addresses import SCRUBBER
+from freyja_agent.delegates.addresses import SCRUBBER, scrub_about_agents
 from freyja_agent.delegates.agent_cards import CardError, CardProblem, card_details, cleaned
 from freyja_agent.delegates.agent_registry import (
     ADDRESS_IS_AN_ENVIRONMENT_AGENT,
     AgentRegistry,
     AgentSet,
 )
+from freyja_agent.delegates.agent_tokens import token_hint
 from freyja_agent.runtime.runtime import RunContext, Runtime
 from freyja_agent.runtime.saved_agents import (
     AGENT_LIMIT,
@@ -121,7 +122,7 @@ def _claims(card: AgentCardSummary | None) -> AgentCard | None:
     """
     if card is None:
         return None
-    card = cleaned(card, SCRUBBER.scrub_hosts)
+    card = cleaned(card, scrub_about_agents)
     return AgentCard(
         name=card.name,
         description=card.description,
@@ -167,6 +168,8 @@ def _from_the_environment(link: AgentLink, pending: int) -> Agent:
         pending_tasks=pending,
         created_at=None,
         updated_at=None,
+        token_hint=token_hint(link.token),
+        credential=link.credential,
         **_attempt(link),
     )
 
@@ -206,6 +209,9 @@ def _saved(record: SavedAgentRecord, agents: AgentSet | None, pending: int) -> A
         pending_tasks=pending,
         created_at=record.created_at,
         updated_at=record.updated_at,
+        # A saved agent has no token until feature 006's request 4.
+        token_hint=None,
+        credential=link.credential if link is not None and link.ref == record.ref else None,
         **attempt,
     )
 
@@ -394,7 +400,7 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
         if isinstance(card, CardProblem):
             logger.info("Agent %s was not added: %s", name, card.message)
             raise _unusable(card)
-        record = await _save(runtime, body, card_details(card, SCRUBBER.scrub_hosts))
+        record = await _save(runtime, body, card_details(card, scrub_about_agents))
     finally:
         slots.release(None)
     # A saved agent's address is kept by the scrubber for as long as the process runs.
@@ -525,7 +531,7 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
         if any(found.destination == leads_to and found.id != record.id for found in records):
             raise _error(409, "address_taken", SAVED_ADDRESS_TAKEN)
         card = await _card_at(runtime, registry, record.name, url)
-        details = card_details(card, SCRUBBER.scrub_hosts)
+        details = card_details(card, scrub_about_agents)
     refused: HTTPException | None = None
     changed, given_up = record, 0
     try:
@@ -681,7 +687,7 @@ def _differs(before: AgentCardSummary | None, read: AgentCardSummary | None) -> 
     """
     if before is None or read is None:
         return False
-    return cleaned(before, SCRUBBER.scrub_hosts) != read
+    return cleaned(before, scrub_about_agents) != read
 
 
 async def _still_there(runtime: Runtime, record: SavedAgentRecord) -> bool:

@@ -162,8 +162,8 @@ def test_a_redirected_card_is_not_followed(
     ("card", "sentence"),
     [
         (
-            stub_card("hello", security=True),
-            "The agent's card requires authentication, which is out of scope.",
+            stub_card("hello", security=True, security_kind="api_key"),
+            "The agent asks for a kind of credential Freyja does not have.",
         ),
         (
             stub_card("hello", input_modes=("image/png",)),
@@ -223,7 +223,9 @@ def test_every_agent_that_cannot_be_used_is_named(
     made = make_a2a_app(
         ScriptedChatModel(),
         {"one": {}, "two": {}},
-        stubs={"two": make_stub("two", card=stub_card("two", security=True))},
+        stubs={
+            "two": make_stub("two", card=stub_card("two", security=True, security_kind="api_key"))
+        },
     )
     made.transports["one"].down = True
     started_without(
@@ -231,7 +233,7 @@ def test_every_agent_that_cannot_be_used_is_named(
         caplog,
         {
             "one": "Nothing answered at the address.",
-            "two": "The agent's card requires authentication, which is out of scope.",
+            "two": "The agent asks for a kind of credential Freyja does not have.",
         },
     )
 

@@ -406,13 +406,16 @@ def test_a_saved_agent_whose_card_can_no_longer_be_used_is_listed_with_the_reaso
 ) -> None:
     made = make_a2a_app(ScriptedChatModel(), {}, saved={"helper": {"url": SAVED_URL}})
     # Since it was saved, the agent at the address has come to require authentication.
-    made.add_stub(SAVED_URL, make_stub("helper", card=stub_card("helper", security=True)))
+    made.add_stub(
+        SAVED_URL,
+        make_stub("helper", card=stub_card("helper", security=True, security_kind="api_key")),
+    )
     with TestClient(made.app) as client:
         status = listed(client, "helper")
         names = set(tools(client))
         kept = client.portal.call(made.saved_agents.list_agents)
     assert status["reachable"] is False
-    assert status["error"] == "The agent's card requires authentication, which is out of scope."
+    assert status["error"] == "The agent asks for a kind of credential Freyja does not have."
     assert {"handoff_to_helper", "cancel_helper_task"} <= names
     assert [record.id for record in kept] == [made.saved["helper"].id]
 

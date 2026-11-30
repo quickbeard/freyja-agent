@@ -246,3 +246,41 @@ async def test_an_environment_entry_handed_over_without_settings_is_judged_at_st
     with pytest.raises(AgentStartupError) as refused:
         await registry.start()
     assert "desk" in str(refused.value) and HOST not in str(refused.value)
+
+
+# Feature 006, T031 (FR-024, SC-008): whether a message to an agent pauses is decided by its
+# own mode and the switch alone. A remote agent with a token pauses exactly as a local one.
+
+from tests.nowhere import KEY  # noqa: E402 - the part's own helpers
+from tests.test_a2a_handoff import DONE, handoff, run  # noqa: E402 - the part's own helpers
+
+
+@pytest.mark.parametrize("read_only", [False, True], ids=["manual", "auto"])
+def test_a_remote_agent_with_a_token_pauses_as_a_local_one(
+    make_a2a_app: Callable[..., A2aApp], sse_events: Any, read_only: bool
+) -> None:
+    # A run that pauses does not come back to the model; one that runs reads "Done." after.
+    near_call = handoff("To the near one.", agent="near", call_id="n1")
+    far_call = handoff("To the far one.", agent="far", call_id="f1")
+    script = [near_call, DONE, far_call, DONE] if read_only else [near_call, far_call]
+    model = ScriptedChatModel(script=script)
+    made = make_a2a_app(
+        model,
+        {
+            "near": {"url": "http://127.0.0.1:9901", "read_only": read_only},
+            "far": {"url": REMOTE_URL, "read_only": read_only, "token": KEY},
+        },
+        stubs={"far": make_stub("far", token=KEY)},
+        a2a_agent_hosts=LISTED,
+    )
+    with TestClient(made.app) as client:
+        if read_only:
+            assert client.put("/agents/mode", json={"mode": "auto"}).status_code == 200
+        near = run(client, "p-near", sse_events)
+        far = run(client, "p-far", sse_events)
+    ends = [events[-1][0] for events in (near, far)]
+    assert ends == (["end", "end"] if read_only else ["interrupt", "interrupt"])
+    assert len(made.stubs["far"].record.messages) == (1 if read_only else 0)
+    if read_only:
+        # The far one received its message with its token.
+        assert any(authorized for _path, authorized in made.stubs["far"].record.authorized)
