@@ -9,12 +9,16 @@ import {
   agentInWords,
   agentMode,
   approvalOf,
+  CREDENTIAL_UNREADABLE,
   changeAgent,
   checkAgent,
   downAgents,
   listAgents,
   removeAgent,
+  samePlace,
+  sendsInClear,
   setAgentsMode,
+  tokenUnreadable,
 } from "@/lib/agents";
 import { ApiError, isGone } from "@/lib/api";
 
@@ -593,5 +597,170 @@ describe("agentMode and approvalOf", () => {
     expect(agentMode("none")).toBe("auto");
     expect(approvalOf("manual")).toBe("required");
     expect(approvalOf("auto")).toBe("none");
+  });
+});
+
+// Feature 006, request 4 (T064): a saved agent's token.
+
+describe("tokens", () => {
+  const SAVED = "7c9e6679f0a54b3e8d2a1f4b6c8e0a2d";
+  const REMOTE = "http://remote-agents.example:9443/a2a";
+  const KEY = "sk-recognizable-key-0001";
+  const NEW_KEY = "sk-recognizable-other-0002";
+  const WITH_TOKEN = agent({
+    id: SAVED,
+    name: "stub",
+    source: "saved",
+    approval: "required",
+    url: REMOTE,
+    version: 1,
+    token_hint: "0001",
+    credential: "bearer",
+  });
+
+  function body(fetchStub: ReturnType<typeof stubFetch>, call = 0) {
+    return JSON.parse(String(fetchStub.mock.calls[call][1]?.body));
+  }
+
+  it("adds an agent with its token in the body, and in no path or query", async () => {
+    const fetchStub = stubFetch({ status: 201, json: WITH_TOKEN });
+    expect(await addAgent({ name: "stub", url: REMOTE, token: KEY })).toEqual(
+      WITH_TOKEN,
+    );
+    expect(body(fetchStub)).toEqual({ name: "stub", url: REMOTE, token: KEY });
+    expect(decodeURIComponent(String(fetchStub.mock.calls[0][0]))).toBe(
+      "/api/agents",
+    );
+  });
+
+  it("adds an agent with no token field when none is given", async () => {
+    const fetchStub = stubFetch({ status: 201, json: WITH_TOKEN });
+    await addAgent({ name: "stub", url: REMOTE, approval: "none" });
+    expect(body(fetchStub)).toEqual({
+      name: "stub",
+      url: REMOTE,
+      approval: "none",
+    });
+  });
+
+  it("changes a token with a string, removes it with null, and keeps it when left out", async () => {
+    const answer = { agent: WITH_TOKEN, given_up: 0 };
+    const fetchStub = stubFetch({ json: answer });
+    await changeAgent(SAVED, { version: 1, token: NEW_KEY });
+    await changeAgent(SAVED, { version: 2, token: null });
+    await changeAgent(SAVED, { version: 3, url: REMOTE });
+
+    expect(body(fetchStub, 0)).toEqual({ version: 1, token: NEW_KEY });
+    // null travels as null: it is what removes the token.
+    expect(String(fetchStub.mock.calls[1][1]?.body)).toBe(
+      '{"version":2,"token":null}',
+    );
+    expect(body(fetchStub, 2)).toEqual({ version: 3, url: REMOTE });
+    expect("token" in body(fetchStub, 2)).toBe(false);
+    for (const [path] of fetchStub.mock.calls) {
+      expect(decodeURIComponent(String(path))).toBe(`/api/agents/${SAVED}`);
+    }
+  });
+
+  it.each([
+    [
+      409,
+      "secret_not_configured",
+      "A token cannot be stored: FREYJA_SECRET_KEY is not set.",
+    ],
+    [
+      409,
+      "token_not_allowed",
+      "The token is one this deployment accepts from a caller; enter another.",
+    ],
+  ])("surfaces a refused token with the service's code and sentence: %s %s", async (status, code, message) => {
+    stubFetch({ status, json: { detail: { code, message } } });
+    const refused = await changeAgent(SAVED, {
+      version: 1,
+      token: KEY,
+    }).catch((error: unknown) => error);
+    expect((refused as ApiError).code).toBe(code);
+    expect((refused as ApiError).message).toBe(message);
+    expect((refused as ApiError).message).not.toContain(KEY);
+  });
+
+  it("surfaces a malformed token as a refused value at the token field", async () => {
+    stubFetch({
+      status: 422,
+      json: {
+        detail: [
+          {
+            type: "agent_token",
+            loc: ["body", "token"],
+            msg: "The token must be 16 to 4,096 visible ASCII characters, with no space.",
+          },
+        ],
+      },
+    });
+    const refused = await addAgent({
+      name: "stub",
+      url: REMOTE,
+      token: "short",
+    }).catch((error: unknown) => error);
+    expect((refused as ApiError).code).toBe("invalid");
+    expect((refused as ApiError).fields).toEqual([
+      {
+        field: "token",
+        message:
+          "The token must be 16 to 4,096 visible ASCII characters, with no space.",
+      },
+    ]);
+  });
+
+  it("tells an agent whose stored token cannot be read by the service's one sentence", () => {
+    expect(
+      tokenUnreadable(
+        agent({ state: "unreachable", reason: CREDENTIAL_UNREADABLE }),
+      ),
+    ).toBe(true);
+    expect(
+      tokenUnreadable(
+        agent({
+          state: "unreachable",
+          reason:
+            "The agent asks for a bearer token, and none is configured for it.",
+        }),
+      ),
+    ).toBe(false);
+    expect(tokenUnreadable(agent({ reason: null }))).toBe(false);
+  });
+
+  it.each([
+    ["http://remote-agents.example:9443", true],
+    ["http://REMOTE-agents.example.:9443/a2a", true],
+    ["http://10.0.4.7:9000", true],
+    ["http://[2001:db8::7]:9000", true],
+    ["https://remote-agents.example:9443", false],
+    ["http://localhost:9998", false],
+    ["http://localhost.:9998", false],
+    ["http://127.0.0.1:9998", false],
+    ["http://127.4.5.6:9998", false],
+    ["http://[::1]:9998", false],
+    ["http://[::ffff:127.0.0.1]:9998", false],
+    ["not an address", false],
+  ])("says whether a token sent to %s goes in clear: %s", (address, clear) => {
+    expect(sendsInClear(address)).toBe(clear);
+  });
+
+  it.each([
+    [REMOTE, "http://remote-agents.example:9443/other", true],
+    [REMOTE, "http://REMOTE-agents.example.:9443", true],
+    [
+      "http://remote-agents.example/a",
+      "http://remote-agents.example:80/b",
+      true,
+    ],
+    ["http://[2001:db8:0::7]:9000", "http://[2001:db8::7]:9000/x", true],
+    [REMOTE, "https://remote-agents.example:9443/a2a", false],
+    [REMOTE, "http://remote-agents.example:9444/a2a", false],
+    [REMOTE, "http://other-agents.example:9443/a2a", false],
+    [REMOTE, "not an address", false],
+  ])("says whether %s and %s are one place for a token: %s", (one, other, same) => {
+    expect(samePlace(one, other)).toBe(same);
   });
 });

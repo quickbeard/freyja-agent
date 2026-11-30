@@ -27,6 +27,7 @@ from typing import Annotated, Literal, TypedDict
 from a2a.types import AgentCard as A2aCard
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
+from pydantic import SecretStr
 
 from freyja_agent.api.guards import NoInputRoute, refuse_other_origins
 from freyja_agent.api.schemas import (
@@ -44,23 +45,33 @@ from freyja_agent.api.schemas import (
 )
 from freyja_agent.config import NOT_PLACED, destination, is_placed
 from freyja_agent.delegates.a2a_agents import AgentCardSummary, AgentLink
-from freyja_agent.delegates.addresses import SCRUBBER, scrub_about_agents
+from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
 from freyja_agent.delegates.agent_cards import CardError, CardProblem, card_details, cleaned
 from freyja_agent.delegates.agent_registry import (
     ADDRESS_IS_AN_ENVIRONMENT_AGENT,
     AgentRegistry,
     AgentSet,
 )
-from freyja_agent.delegates.agent_tokens import token_hint
+from freyja_agent.delegates.agent_tokens import (
+    TokenSecretMissingError,
+    callers_in_force,
+    encrypt_token,
+    equals_a_callers,
+    token_hint,
+)
 from freyja_agent.runtime.runtime import RunContext, Runtime
 from freyja_agent.runtime.saved_agents import (
     AGENT_LIMIT,
+    REMOVE,
     AddressTakenError,
     AgentChangedError,
     AgentLimitError,
     AgentNotFoundError,
     NameTakenError,
     SavedAgentRecord,
+    StoredToken,
+    TokenChange,
+    same_place,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,6 +102,8 @@ UNREADABLE = "The saved agents could not be read."
 CHANGED_SINCE = "The agent was changed since this page read it. Nothing was changed."
 ENVIRONMENT_READ_ONLY = "An agent named in the environment cannot be changed here."
 ENVIRONMENT_NOT_REMOVED = "An agent named in the environment cannot be removed here."
+# Feature 006: a token equal to a caller's (FR-006), named by its rule and never its value.
+A_CALLERS_CREDENTIAL = "The token is one this deployment accepts from a caller; enter another."
 ONLY_REMOVED = "This saved agent is not in use, so it can only be removed."
 
 AgentIdPath = Annotated[str, Path(min_length=1, max_length=64, pattern=AGENT_ID_PATTERN)]
@@ -209,8 +222,8 @@ def _saved(record: SavedAgentRecord, agents: AgentSet | None, pending: int) -> A
         pending_tasks=pending,
         created_at=record.created_at,
         updated_at=record.updated_at,
-        # A saved agent has no token until feature 006's request 4.
-        token_hint=None,
+        # Feature 006: the stored token's last four characters, kept in clear (FR-020).
+        token_hint=record.token_hint,
         credential=link.credential if link is not None and link.ref == record.ref else None,
         **attempt,
     )
@@ -314,15 +327,59 @@ def _unusable(problem: CardProblem) -> HTTPException:
 
 
 async def _card_or_problem(
-    registry: AgentRegistry, name: str, url: str, limit: float
+    registry: AgentRegistry, name: str, url: str, limit: float, *, has_token: bool = False
 ) -> A2aCard | CardProblem:
     """The card at ``url``, or why it cannot be used. The problem is returned, not raised,
     so that the refusal a route makes of it is raised outside the handling of the read's
-    own error and carries nothing of it."""
+    own error and carries nothing of it. ``has_token`` says whether the agent will have a
+    token there (feature 006)."""
     try:
-        return await registry.read_card(name, url, limit=limit)
+        return await registry.read_card(name, url, limit=limit, has_token=has_token)
     except CardError as error:
         return error.problem
+
+
+def _stored(runtime: Runtime, token: SecretStr) -> StoredToken:
+    """A token as the store keeps it, or the refusal (feature 006, FR-006, FR-009).
+
+    It is taken out of every text from now on, whatever comes of the request (FR-021). A
+    token that is a caller's in force is refused, and one with no secret to protect it.
+    """
+    TOKENS.add([token.get_secret_value()], group="agents")
+    if equals_a_callers(token, callers_in_force(runtime.settings)):
+        raise _error(409, "token_not_allowed", A_CALLERS_CREDENTIAL)
+    refused: HTTPException | None = None
+    try:
+        return StoredToken(
+            encrypt_token(token, runtime.settings.secret_key), token_hint(token) or ""
+        )
+    except TokenSecretMissingError as exc:
+        refused = _error(409, "secret_not_configured", str(exc))
+    raise refused
+
+
+def _log_token(
+    name: str,
+    before: SavedAgentRecord | None,
+    after: SavedAgentRecord,
+    *,
+    removed: bool = False,
+) -> None:
+    """The line of FR-027 for a change of a saved agent's token, naming the agent only.
+    ``removed`` says the request removed it, also in a move that would have discarded it."""
+    if before is not None and after.token_version == before.token_version:
+        return
+    if after.token_encrypted is None:
+        if before is None or before.token_encrypted is None:
+            return
+        moved = after.address_version != before.address_version
+        what = "discarded by the move" if moved and not removed else "removed"
+    else:
+        what = "added" if before is None or before.token_encrypted is None else "replaced"
+    # Semgrep takes the word "token" in the format for a secret being logged; the arguments
+    # are the agent's name and one of four fixed words, and nothing of a token.
+    # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
+    logger.info("Agent %s: its token was %s", name, what)
 
 
 async def _free(runtime: Runtime, registry: AgentRegistry, name: str, leads_to: str) -> None:
@@ -347,7 +404,9 @@ async def _free(runtime: Runtime, registry: AgentRegistry, name: str, leads_to: 
         raise _error(409, "address_taken", SAVED_ADDRESS_TAKEN)
 
 
-async def _save(runtime: Runtime, body: AgentCreate, card: AgentCardSummary) -> SavedAgentRecord:
+async def _save(
+    runtime: Runtime, body: AgentCreate, card: AgentCardSummary, token: StoredToken | None
+) -> SavedAgentRecord:
     """Save the agent; the store decides on the name, the address, and the limit again."""
     refused: HTTPException | None = None
     try:
@@ -356,6 +415,7 @@ async def _save(runtime: Runtime, body: AgentCreate, card: AgentCardSummary) -> 
             url=body.url,
             card=card.to_dict(),
             read_only=body.approval == "none",
+            token=token,
         )
     except NameTakenError:
         refused = _error(409, "name_taken", SAVED_NAME_TAKEN)
@@ -387,6 +447,8 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
     name, url = body.name, body.url
     _placed(registry, url)
     await _free(runtime, registry, name, destination(url))
+    # Feature 006: a token is refused before anything is requested (FR-006, FR-009).
+    token = _stored(runtime, body.token) if body.token is not None else None
     slots = runtime.card_reads
     busy = slots.refusal(None)
     if busy is not None:
@@ -396,11 +458,11 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
         # Known to the scrubber before it is first requested, whatever comes of the request.
         SCRUBBER.register(url)
         limit = min(runtime.settings.a2a_startup_timeout_seconds, CARD_READ_SECONDS)
-        card = await _card_or_problem(registry, name, url, limit)
+        card = await _card_or_problem(registry, name, url, limit, has_token=token is not None)
         if isinstance(card, CardProblem):
             logger.info("Agent %s was not added: %s", name, card.message)
             raise _unusable(card)
-        record = await _save(runtime, body, card_details(card, scrub_about_agents))
+        record = await _save(runtime, body, card_details(card, scrub_about_agents), token)
     finally:
         slots.release(None)
     # A saved agent's address is kept by the scrubber for as long as the process runs.
@@ -422,6 +484,7 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
         record.id,
         "none" if record.read_only else "required",
     )
+    _log_token(record.name, None, record)
     return _saved(record, agents, 0)
 
 
@@ -467,7 +530,9 @@ def _tasks(count: int) -> str:
     return "1 task was given up" if count == 1 else f"{count} tasks were given up"
 
 
-async def _card_at(runtime: Runtime, registry: AgentRegistry, name: str, url: str) -> A2aCard:
+async def _card_at(
+    runtime: Runtime, registry: AgentRegistry, name: str, url: str, *, has_token: bool
+) -> A2aCard:
     """Read the card at an address a saved agent is to move to, or refuse (FR-009, FR-014).
 
     One of the instance's four card reads, and not the agent's own slot: a move of an agent
@@ -482,7 +547,7 @@ async def _card_at(runtime: Runtime, registry: AgentRegistry, name: str, url: st
         # Known to the scrubber before it is first requested, whatever comes of the request.
         SCRUBBER.register(url)
         limit = min(runtime.settings.a2a_startup_timeout_seconds, CARD_READ_SECONDS)
-        card = await _card_or_problem(registry, name, url, limit)
+        card = await _card_or_problem(registry, name, url, limit, has_token=has_token)
         if isinstance(card, CardProblem):
             logger.info("Agent %s was not moved: %s", name, card.message)
             raise _unusable(card)
@@ -522,6 +587,13 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
         # Before any card is read; the store decides again when the change is written.
         raise _error(409, "agent_changed", CHANGED_SINCE)
     url = body.url if body.url is not None and body.url != record.url else None
+    # Feature 006 (FR-008, FR-011): left out keeps the token, a string replaces it, and null
+    # removes it. A token is refused before anything is requested.
+    token: TokenChange = None
+    if body.token is not None:
+        token = _stored(runtime, body.token)
+    elif body.token_sent:
+        token = REMOVE
     card: A2aCard | None = None
     details: AgentCardSummary | None = None
     if url is not None:
@@ -530,7 +602,14 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
             raise _error(409, "address_taken", ADDRESS_IS_AN_ENVIRONMENT_AGENT)
         if any(found.destination == leads_to and found.id != record.id for found in records):
             raise _error(409, "address_taken", SAVED_ADDRESS_TAKEN)
-        card = await _card_at(runtime, registry, record.name, url)
+        # Whether the agent will have a token at the new address: one given, or the stored
+        # one, which a move to another scheme, host, or port discards (FR-011). A card that
+        # asks for one where none would be is refused, and nothing changes.
+        if body.token_sent:
+            has_token = body.token is not None
+        else:
+            has_token = record.token_encrypted is not None and same_place(record.url, url)
+        card = await _card_at(runtime, registry, record.name, url, has_token=has_token)
         details = card_details(card, scrub_about_agents)
     refused: HTTPException | None = None
     changed, given_up = record, 0
@@ -541,6 +620,7 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
             read_only=None if body.approval is None else body.approval == "none",
             url=url,
             card=details.to_dict() if details is not None else None,
+            token=token,
         )
     except AgentNotFoundError:
         refused = _error(404, "agent_not_found", NOT_FOUND)
@@ -588,9 +668,10 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
             "Agent changed: %s (%s): %s%s",
             changed.name,
             changed.id,
-            ", and ".join(what),
+            ", and ".join(what) or "its token changed",
             f"; {_tasks(given_up)}" if moved else "",
         )
+        _log_token(changed.name, record, changed, removed=token == REMOVE)
     # A move gave up every task that was pending; any other change gives up none (FR-026).
     return AgentChanged(agent=_saved(changed, agents, 0 if moved else pending), given_up=given_up)
 

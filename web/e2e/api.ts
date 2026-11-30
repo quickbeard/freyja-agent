@@ -546,7 +546,39 @@ export const NOT_IN_USE_READ_ONLY =
 export const ENVIRONMENT_AGENT_NOT_REMOVED =
   "An agent named in the environment cannot be removed here.";
 
+/**
+ * Feature 006: what the service says of an agent's token and of what its card asks for
+ * (specs/006-remote-agent-credentials/contracts/agents-api.md). The console's own copy of the
+ * unreadable token's sentence is in `web/lib/agents.ts`; this one is written apart, so that a
+ * spec shows the two are equal.
+ */
+export const CREDENTIAL_MISSING =
+  "The agent asks for a bearer token, and none is configured for it.";
+export const AUTH_REQUIRED =
+  "The agent asks for a kind of credential Freyja does not have.";
+export const CREDENTIAL_REFUSED =
+  "The agent refused the credential Freyja presented.";
+export const CREDENTIAL_UNREADABLE =
+  "The agent's stored token cannot be read with the current FREYJA_SECRET_KEY; enter it again or remove the agent.";
+export const CREDENTIAL_IS_CALLERS =
+  "The agent's stored token is one this deployment accepts from a caller; enter another.";
+export const TOKEN_NOT_ALLOWED =
+  "The token is one this deployment accepts from a caller; enter another.";
+export const TOKEN_RULE =
+  "The token must be 16 to 4,096 visible ASCII characters, with no space.";
+export const SECRET_NOT_CONFIGURED =
+  "No secret protects stored agent tokens: FREYJA_SECRET_KEY is not set, so no token can be stored.";
+
+/** The two tokens the tests use, which the repository's secret scan lets through. */
+export const KEY = "sk-recognizable-key-0001";
+export const NEW_KEY = "sk-recognizable-other-0002";
+
+/** An agent host whose name is recognizable wherever it turns up (feature 006). */
+export const REMOTE_HOST = "remote-agents.example:9443";
+
 const THIS_MACHINE = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
+// A token as the service takes one: 16 to 4,096 visible ASCII characters, with no space.
+const TOKEN = /^[\x21-\x7e]{16,4096}$/;
 
 /**
  * An address in the one form the service keeps it in: scheme and host in lowercase, the port
@@ -567,10 +599,20 @@ export function keptAddress(entered: string): string | null {
   return `${url.protocol}//${url.hostname}:${port}${path}`;
 }
 
-/** Where an address leads: its port and path, however this machine is written. */
+/**
+ * Where an address leads: its port and path, however this machine is written, and its host
+ * too for another machine.
+ */
 function destination(kept: string): string {
   const url = new URL(kept);
-  return `${url.port}${url.pathname.replace(/\/$/, "")}`;
+  const host = THIS_MACHINE.test(url.hostname) ? "" : `//${url.hostname}:`;
+  return `${host}${url.port}${url.pathname.replace(/\/$/, "")}`;
+}
+
+/** The scheme, host, and port of a kept address: the place a token belongs to (FR-011). */
+function placeOf(kept: string): string {
+  const url = new URL(kept);
+  return `${url.protocol}//${url.host}`;
 }
 
 /**
@@ -601,6 +643,16 @@ export class AgentService {
   private saved = 0;
   private losing = 0;
   private stopped = false;
+  /** Feature 006: the agent hosts, `host:port`, at which an agent may be added. */
+  private readonly hosts = new Set<string>();
+  /** The places, `host:port`, whose agent's card asks for a bearer token. */
+  private readonly asking = new Set<string>();
+  /** The tokens this deployment accepts from callers: refused as an agent's. */
+  private readonly callers = new Set<string>();
+  /** Whether FREYJA_SECRET_KEY is set: without it no token is stored. */
+  private secret = true;
+  /** The stored token of each saved agent, by id; the page is only ever given its hint. */
+  private readonly tokens = new Map<string, string>();
 
   constructor(...agents: Agent[]) {
     this.agents = agents;
@@ -623,6 +675,79 @@ export class AgentService {
       .filter((a) => a.source === "saved")
       .sort((a, b) => a.name.localeCompare(b.name));
     return { ...agentList(...environment, ...saved), mode: this.mode };
+  }
+
+  /** Feature 006: agents may be added at this host and port, `host:port`. */
+  listsHost(hostPort: string): this {
+    this.hosts.add(hostPort);
+    return this;
+  }
+
+  /** The card of the agent at this host and port, `host:port`, asks for a bearer token. */
+  asksForToken(hostPort: string): this {
+    this.asking.add(hostPort);
+    return this;
+  }
+
+  /** This deployment accepts this token from a caller. */
+  acceptsFromCaller(token: string): this {
+    this.callers.add(token);
+    return this;
+  }
+
+  /** FREYJA_SECRET_KEY is not set: a request that gives a token is refused. */
+  withoutSecret(): this {
+    this.secret = false;
+    return this;
+  }
+
+  /** The saved agent of this name has this token stored, as an operator entered it. */
+  withToken(name: string, token: string): this {
+    const agent = this.agents.find((found) => found.name === name);
+    if (agent !== undefined) {
+      this.tokens.set(agent.id, token);
+      this.found(name, { token_hint: token.slice(-4) });
+    }
+    return this;
+  }
+
+  /** The token the service keeps for the saved agent of this name, if any. */
+  tokenOf(name: string): string | undefined {
+    const agent = this.agents.find((found) => found.name === name);
+    return agent === undefined ? undefined : this.tokens.get(agent.id);
+  }
+
+  /** Whether an agent may be at this kept address: on this machine, or at an agent host. */
+  private placed(kept: string): boolean {
+    const url = new URL(kept);
+    return THIS_MACHINE.test(url.hostname) || this.hosts.has(url.host);
+  }
+
+  /** What the card at this kept address asks for. */
+  private credentialAt(kept: string): "bearer" | "none" {
+    return this.asking.has(new URL(kept).host) ? "bearer" : "none";
+  }
+
+  /** The refusal of a token the service would not store, or null for one it would. */
+  private refusedToken(route: Route, token: unknown) {
+    if (typeof token !== "string" || !TOKEN.test(token)) {
+      // A refused value is named by its field and never repeated.
+      return route.fulfill({
+        status: 422,
+        json: {
+          detail: [
+            { type: "agent_token", loc: ["body", "token"], msg: TOKEN_RULE },
+          ],
+        },
+      });
+    }
+    if (!this.secret) {
+      return this.refuse(route, "secret_not_configured", SECRET_NOT_CONFIGURED);
+    }
+    if (this.callers.has(token)) {
+      return this.refuse(route, "token_not_allowed", TOKEN_NOT_ALLOWED);
+    }
+    return null;
   }
 
   /** Whether an agent answers at this port: none does where a test said so. */
@@ -737,7 +862,7 @@ export class AgentService {
   private add(route: Route, body: Record<string, unknown>) {
     const name = String(body.name);
     const url = keptAddress(String(body.url));
-    if (url === null || !THIS_MACHINE.test(new URL(url).hostname)) {
+    if (url === null || !this.placed(url)) {
       // A refused value is named by its field and never repeated.
       return route.fulfill({
         status: 422,
@@ -769,19 +894,35 @@ export class AgentService {
     if (taken) {
       return this.refuse(route, "address_taken", AGENT_ADDRESS_TAKEN);
     }
+    if (body.token !== undefined) {
+      const refused = this.refusedToken(route, body.token);
+      if (refused !== null) return refused;
+    }
     // The card is read before anything is saved.
     if (this.silent.has(new URL(url).port)) {
       return this.refuse(route, "agent_unusable", NOTHING_ANSWERED, {
         reason: "no_answer",
       });
     }
+    const credential = this.credentialAt(url);
+    if (credential === "bearer" && body.token === undefined) {
+      return this.refuse(route, "agent_unusable", CREDENTIAL_MISSING, {
+        reason: "credential_missing",
+      });
+    }
     this.saved += 1;
+    const token = typeof body.token === "string" ? body.token : null;
     const agent = savedAgent(name, {
       id: this.saved.toString(16).padStart(32, "0"),
       url,
       // An agent requires approval unless the request says otherwise.
       approval: body.approval === "none" ? "none" : "required",
+      token_hint: token === null ? null : token.slice(-4),
+      credential,
     });
+    if (token !== null) {
+      this.tokens.set(agent.id, token);
+    }
     this.agents.push(agent);
     if (this.losing > 0) {
       this.losing -= 1;
@@ -816,9 +957,20 @@ export class AgentService {
     }
     const changes: Partial<Agent> = {};
     let givenUp = 0;
+    // Feature 006: left out keeps the token, a string replaces it, and null removes it.
+    if (typeof body.token === "string") {
+      const refused = this.refusedToken(route, body.token);
+      if (refused !== null) return refused;
+    }
+    let token: string | null | undefined =
+      body.token === undefined
+        ? undefined
+        : typeof body.token === "string"
+          ? body.token
+          : null;
     if (body.url !== undefined) {
       const url = keptAddress(String(body.url));
-      if (url === null || !THIS_MACHINE.test(new URL(url).hostname)) {
+      if (url === null || !this.placed(url)) {
         // A refused value is named by its field and never repeated.
         return route.fulfill({
           status: 422,
@@ -849,6 +1001,23 @@ export class AgentService {
             reason: "no_answer",
           });
         }
+        // A token belongs to its scheme, host, and port: a move elsewhere without one
+        // discards it, and is refused where the card asks for a token.
+        const elsewhere =
+          agent.url === null || placeOf(agent.url) !== placeOf(url);
+        if (token === undefined && elsewhere && this.tokens.has(agent.id)) {
+          token = null;
+        }
+        const credential = this.credentialAt(url);
+        const left =
+          token === undefined
+            ? this.tokens.get(agent.id)
+            : (token ?? undefined);
+        if (credential === "bearer" && left === undefined) {
+          return this.refuse(route, "agent_unusable", CREDENTIAL_MISSING, {
+            reason: "credential_missing",
+          });
+        }
         // Moved: its pending tasks are given up, and its card was just read there.
         givenUp = agent.pending_tasks;
         Object.assign(changes, {
@@ -856,7 +1025,27 @@ export class AgentService {
           pending_tasks: 0,
           state: "reachable",
           reason: null,
+          credential,
         });
+      }
+    }
+    if (token !== undefined && (token !== null || this.tokens.has(agent.id))) {
+      // A change of the token reads no card: the agent is tried again from the next run,
+      // and one whose card asks for a token has none once it is removed.
+      if (token === null) {
+        this.tokens.delete(agent.id);
+      } else {
+        this.tokens.set(agent.id, token);
+      }
+      changes.token_hint = token === null ? null : token.slice(-4);
+      const asks = (changes.credential ?? agent.credential) === "bearer";
+      if (changes.url === undefined) {
+        Object.assign(
+          changes,
+          token === null && asks
+            ? { state: "unreachable", reason: CREDENTIAL_MISSING }
+            : { state: "not_tried", reason: null, checked_at: null },
+        );
       }
     }
     if (body.approval !== undefined && body.approval !== agent.approval) {

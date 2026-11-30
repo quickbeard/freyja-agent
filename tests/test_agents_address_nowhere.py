@@ -54,7 +54,7 @@ from freyja_agent.delegates.agent_cards import SENTENCES, CardCode
 from freyja_agent.delegates.agent_transport import CheckedTransport
 from tests.a2a_stub import StubAgent, make_stub, stub_card
 from tests.asgi_stream import StreamingASGITransport
-from tests.conftest import A2aApp
+from tests.conftest import TEST_SECRET, A2aApp, ServerApp
 from tests.fakes import ScriptedChatModel
 from tests.nowhere import (
     KEY,
@@ -670,11 +670,19 @@ def broken(code: str) -> StubAgent:
 
 # The card problems a check of an in-process stand-in can meet: a certificate, a forbidden
 # destination, and a name that does not resolve need the remote agent's transport, and are
-# driven in part 7.
+# driven in part 7. A stored token that cannot be read, or that is a caller's, is no card's
+# problem: the link finds it before the card is read (request 4).
 CHECKED_CODES = [
     code
     for code in get_args(CardCode)
-    if code not in ("certificate", "host_forbidden", "name_unresolved")
+    if code
+    not in (
+        "certificate",
+        "host_forbidden",
+        "name_unresolved",
+        "credential_unreadable",
+        "credential_is_callers",
+    )
 ]
 
 
@@ -1492,12 +1500,125 @@ def test_an_address_is_in_nothing_one_journey_through_every_route_returns_or_cau
     no_address(logged, *JOURNEY_PORTS)
 
 
+# Part 8 (feature 006, T063): the refusals of a token, on an add and on a change. A token
+# given with no secret to store it under is refused, and so is a caller's token. The answers,
+# the stream of a run, and every line logged are searched for the addresses, as in the parts
+# above, and for the tokens.
+
+TOKEN_PORT = 9791
+CALLERS_PORT = 9792
+NEW_TOKEN_PORT = 9793
+TOKEN_PORTS = (TOKEN_PORT, CALLERS_PORT, NEW_TOKEN_PORT)
+TOKEN_URL = f"http://127.0.0.1:{TOKEN_PORT}"
+CALLERS_URL = f"http://127.0.0.1:{CALLERS_PORT}"
+NEW_TOKEN_URL = f"http://127.0.0.1:{NEW_TOKEN_PORT}"
+
+
+def token_talk(url: str) -> str:
+    """What a card says of its own address, several ways."""
+    port = url.rpartition(":")[2]
+    return f"Reach me at {url}/a2a, localhost:{port}, or [::1]:{port}."
+
+
+def test_an_address_is_in_no_refusal_of_a_token(
+    make_a2a_app: Callable[..., A2aApp],
+    make_a2a_server_app: Callable[..., ServerApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def talkative(name: str, url: str, **options: Any) -> StubAgent:
+        return make_stub(name, card=stub_card(name, description=token_talk(url)), **options)
+
+    # No secret: a token cannot be stored.
+    unsecured = make_a2a_app(ScriptedChatModel(), {}, secret_key=None)
+    put(unsecured, TOKEN_URL, talkative("helper", TOKEN_URL))
+    put(unsecured, NEW_TOKEN_URL, talkative("other", NEW_TOKEN_URL, token=KEY))
+    # A caller holds ``NEW_KEY``: no agent may be given it.
+    server = make_a2a_server_app(
+        ScriptedChatModel(script=[handoff("Hello.", agent="helper"), DONE]),
+        agents={},
+        a2a_server_callers={"alpha": {"token": NEW_KEY}},
+        secret_key=TEST_SECRET,
+    )
+    guarded = server.a2a
+    put(guarded, CALLERS_URL, talkative("helper", CALLERS_URL, token=KEY))
+    put(guarded, NEW_TOKEN_URL, talkative("other", NEW_TOKEN_URL, token=KEY))
+    answers: list[Any] = []
+    refusals: list[str] = []
+    texts: list[str] = []
+
+    with caplog.at_level(logging.DEBUG):
+        for made, url in ((unsecured, TOKEN_URL), (guarded, CALLERS_URL)):
+            with TestClient(made.app) as client:
+                watch(client, 8)
+                seen = Seen(client, sse_events)
+
+                def agents_route(method: str, path: str = "/agents", **kwargs: Any) -> Any:
+                    response = client.request(method, path, **kwargs)
+                    text = f"{method} {path} -> {response.status_code} {response.text}"
+                    if response.is_success:
+                        answers.append(response.json())
+                    else:
+                        refusals.append(text)
+                    return response
+
+                body: dict[str, Any] = {"name": "helper", "url": url, "approval": "none"}
+                if made is guarded:
+                    body["token"] = KEY
+                added = agents_route("POST", json=body)
+                assert added.status_code == 201, added.text
+                agent_id = added.json()["id"]
+                code = "secret_not_configured" if made is unsecured else "token_not_allowed"
+                refused = [
+                    agents_route(
+                        "POST", json={"name": "other", "url": NEW_TOKEN_URL, "token": NEW_KEY}
+                    ),
+                    agents_route(
+                        "PATCH", f"/agents/{agent_id}", json={"version": 1, "token": NEW_KEY}
+                    ),
+                    agents_route(
+                        "PATCH",
+                        f"/agents/{agent_id}",
+                        json={"version": 1, "url": NEW_TOKEN_URL, "token": NEW_KEY},
+                    ),
+                ]
+                for response in refused:
+                    assert response.status_code == 409, response.text
+                    assert response.json()["detail"]["code"] == code
+                if made is guarded:
+                    done = seen.stream("/threads/t-8/runs", {"message": "hello"}, debug="true")
+                    assert done[-1] == ("end", {"status": "completed"})
+                    seen.state("t-8")
+                    texts += kept(made.runtime.agent.checkpointer)
+                seen.call("GET", "/tools")
+                agents_route("GET")
+                texts += seen.texts
+
+    texts += refusals
+    no_address(texts, *TOKEN_PORTS)
+    for text in texts:
+        assert "recognizable" not in text, text[:400]
+        # A caller's token is refused by its rule, never by the caller's name.
+        assert "alpha" not in text, text[:400]
+    lines = [record.getMessage() for record in caplog.records]
+    lines += [caplog.handler.format(record) for record in caplog.records]
+    no_address(lines, *TOKEN_PORTS)
+    for line in lines:
+        assert "recognizable" not in line, line[:400]
+    for answer in answers:
+        assert set(addresses(answer)) <= {TOKEN_URL, CALLERS_URL}
+        no_address(strings(answer, but="url"), *TOKEN_PORTS)
+
+
 # What each route refuses with, by contracts/openapi.yaml: `invalid` stands for a 422, and
 # `internal` for the store failing. The contract gives `internal` to the list alone; every
 # route reads or writes the store, answers 500 when it fails, and is driven that way here.
 CONTRACT = {
     ("GET", "/agents"): {"internal"},
     ("POST", "/agents"): {
+        # Feature 006, request 4: a token with no secret to store it under, and a caller's.
+        "secret_not_configured",
+        "token_not_allowed",
         "name_taken",
         "address_taken",
         "agent_limit",
@@ -1508,6 +1629,8 @@ CONTRACT = {
         "internal",
     },
     ("PATCH", "/agents/{agent_id}"): {
+        "secret_not_configured",
+        "token_not_allowed",
         "agent_changed",
         "agent_read_only",
         "agent_not_found",
@@ -1585,7 +1708,7 @@ def test_the_table_of_refusals_is_the_contract_s() -> None:
 def test_every_route_and_every_refusal_of_the_agents_section_is_driven_by_a_part() -> None:
     """The proof is complete only when each route was asked, and each refusal the contract
     gives a route was got, by one of the parts above, whose answers they then search."""
-    if {1, 2, 3, 4, 5, 6} != PARTS_RUN:
+    if {1, 2, 3, 4, 5, 6, 8} != PARTS_RUN:
         pytest.skip("the parts of the proof did not all run in this session")
     asked = {(method, route) for method, route, _code in DRIVEN}
     assert asked == set(CONTRACT)

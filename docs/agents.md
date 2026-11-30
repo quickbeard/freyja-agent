@@ -93,7 +93,9 @@ FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443"}}'
 ## An agent's token
 
 An agent that asks for a credential on its card is used when the card asks for a bearer
-token and Freyja has one for it. An environment agent's token is its entry's `token`:
+token and Freyja has one for it. A saved agent's token is entered in the console, or sent to
+the Agents routes (see [A saved agent's token](#a-saved-agents-token)). An environment
+agent's token is its entry's `token`:
 
 ```bash
 FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443", "token": "<16 to 4096 visible ASCII characters>"}}'
@@ -139,6 +141,42 @@ FREYJA_A2A_AGENTS='{"planner": {"url": "https://agents.example.com:8443", "token
   that met it: another instance of the deployment presents the token once before it stops
   too.
 
+## A saved agent's token
+
+`POST /agents` takes `token`, and `PATCH /agents/{agent_id}` takes `token` too: left out, the
+stored token is kept; a string replaces it; `null` removes it. The Agents section of the
+console has the same field.
+
+- **Where it is kept.** Encrypted under `FREYJA_SECRET_KEY`, the secret that protects stored
+  LLM API keys, with its last four characters beside it. Every instance sharing the database
+  reads it, and a restart keeps it. With `FREYJA_SECRET_KEY` unset, a request that gives a
+  token is refused with 409 `secret_not_configured`; agents without a token, and environment
+  agents, work as before.
+- **What is refused.** A token that breaks the rule is refused with 422 `invalid`, naming
+  the rule. One a caller in `FREYJA_A2A_SERVER_CALLERS` presents is refused with 409
+  `token_not_allowed`. An add without a token, at an address whose card asks for one, is
+  refused with 409 `agent_unusable`, reason `credential_missing`, and nothing is saved. No
+  refusal repeats the token.
+- **A change of the token** is a change of the agent: it names the `version` the page read,
+  moves it, and gives up no task. It reads no card and contacts no agent, so a removal is
+  never refused because the card asks for a token; such an agent cannot be used without
+  one. It holds for the runs that start afterwards, on every instance: a run in progress
+  keeps the token it started with, and a paused run that is continued starts with the token
+  as it then is.
+- **It belongs to its place.** A move to another scheme, host, or port discards the stored
+  token, unless the same request gives one; a move of the path alone keeps it. A move that
+  would discard it, to an address whose card asks for a token, is refused with
+  `agent_unusable`, reason `credential_missing`, and nothing changes. Moving back does not
+  bring a discarded token back.
+- **When it cannot be presented.** When the stored token cannot be read with the current
+  `FREYJA_SECRET_KEY`, or a caller named later presents it, the service starts, reads the
+  agent's card and nothing more, and lists the agent as unreachable with
+  `credential_unreadable` or `credential_is_callers`. Enter the token again, or remove the
+  agent.
+- **What is logged.** That a token was added, replaced, removed, or discarded by a move,
+  naming the agent and nothing more; and the warning of a token sent without encryption
+  when a saved agent's link is made with one.
+
 ## Why an agent cannot be used
 
 Each reason is a sentence the service words itself, holding no token, address, or host, and
@@ -156,6 +194,8 @@ and, for a reason a card read finds, `reason` and `message` of a check and of 40
 | `certificate` | The agent's certificate was not accepted. | Give the agent a certificate for its host from an authority this machine trusts, or install that authority on the machine. |
 | `host_forbidden` | The agent's host leads to an address agents may not be at. | Point the host's name at the agent's own address; it may not lead to a loopback, unspecified, or link-local address. |
 | `name_unresolved` | The agent's host name could not be resolved. | Check the name, and the name service this machine uses. |
+| `credential_unreadable` | The agent's stored token cannot be read with the current FREYJA_SECRET_KEY; enter it again or remove the agent. | Enter the token again, or remove the agent. |
+| `credential_is_callers` | The agent's stored token is one this deployment accepts from a caller; enter another. | Enter the agent's own token. |
 | `host_not_allowed` | The agent's host is not one this deployment names for agents. | List its host and port in `FREYJA_A2A_AGENT_HOSTS`, or remove the agent. |
 
 The other reasons of a card, from no answer to no JSON-RPC interface, are those of

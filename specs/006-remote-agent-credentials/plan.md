@@ -505,3 +505,69 @@ Each fix's test was shown failing without the fix.
 - Neither log held either token, nor the host's address.
 - The quickstart's step held as written. An environment file read by `uv run --env-file` needs its JSON values quoted, which the quickstart, setting them in the shell, does not.
 - The walk was made before the review's fixes. None of them changes what it went through, a streaming agent's refused message and a worker's refused read; the suite covers each fix.
+
+### Request 4 (2026-11-30): saved agents' tokens in the console
+
+**Names chosen:**
+- `runtime/saved_agents.py`:
+  - `StoredToken` (`encrypted`, `hint`);
+  - `TokenChange`, where None keeps the token, a `StoredToken` sets it, and `REMOVE` (`"remove"`) clears it;
+  - `token_changes`, what a change does to the token's columns;
+  - `same_place`, the scheme, host, and port of two kept addresses;
+  - `SavedAgentRecord.link_key`.
+- `delegates/agent_tokens.py`:
+  - `encrypt_token` and `decrypt_token`;
+  - `TokenSecretMissingError` and `TokenUnreadableError`. The tasks named them without the suffix, which Ruff's N818 refuses;
+  - `callers_in_force`, the callers' tokens an agent's must not equal: none while feature 009 is off.
+- `AgentLink.link_key` and `AgentLink.withheld`, the reason a saved agent's stored token cannot be presented.
+- `AgentRegistry(..., secret=, caller_tokens=)` and `AgentRegistry._token_of`.
+- The two new codes: `credential_unreadable` and `credential_is_callers`.
+- `api/schemas.py`: `CREDENTIAL_RULE`, the token's 422 sentence; `AgentToken`; `AgentUpdate.token_sent`.
+- `api/agents.py`: `_stored`, the token checked, scrubbed, and encrypted before anything is requested; `_log_token`; `A_CALLERS_CREDENTIAL`. These avoid the word "token" beside a string, which Ruff's S105 takes for a password.
+- The console: `CREDENTIAL_UNREADABLE`, `tokenUnreadable`, `sendsInClear`, and `samePlace` in `web/lib/agents.ts`.
+
+**Built differently from the plan or the tasks:**
+1. **A stored token that cannot be presented leaves the agent unusable whatever its card asks**, as FR-009 says: "unreachable with that reason". The link reads the card and nothing more, and gives `credential_unreadable` or `credential_is_callers`, also when the card asks for no credential.
+2. **A token entered with an add starts at `token_version` 0.** The link is new anyway. Every later change of the token moves the count.
+3. **A new link keeps what the card asked for.** A link made after a change of the token alone keeps the `credential` of the link it replaces at the same address, since a token change reads no card (review, finding 2). Its state is `not_tried` until it is used or checked, as for any new link.
+4. **The FR-019 warning for a saved agent** is the registry's, when it makes a link with a token for a remote `http` address: at a start, and on each instance when it takes up a change.
+5. **The console tells an unreadable token by the reason's sentence**, the one constant `CREDENTIAL_UNREADABLE`, since the list gives a sentence and no code. The contract adds no field for it.
+6. **A Semgrep mark.** The rule `python-logger-credential-disclosure` takes the word "token" in the format of the FR-027 line for a secret being logged. The line logs the agent's name and one of four fixed words, so it carries `# nosemgrep` with that reason, as AGENTS.md asks.
+7. **Who wrote what.** Two agents of this session wrote, on files of their own:
+   - the service's tests: T062, T063, and the proofs' new parts;
+   - the console side: T064, T071 to T074, and T075's web parts, `docs/web-console.md` among them.
+   The console's stubs first held a `secret_not_configured` sentence of their own, and now hold the service's.
+8. **Existing tests changed:**
+   - `test_agent_cards.py`: `SENTENCES` holds 18.
+   - `test_agents_check.py` and the address proof's check part: the two stored-token codes are left out of the codes a card gives.
+   - `test_agents_api.py`: the two stand-ins of `read_card` take its new `has_token`.
+   - `test_agents_address_nowhere.py`: `CONTRACT` gains `secret_not_configured` and `token_not_allowed`, and the last test's guard names part 8.
+   - `web/e2e/agents-manage.spec.ts`: three text boxes in the form, since Playwright counts the password field as one.
+
+**Review of the diff (T077)**, by a reader that had not written it, given the files and the task's three questions. It found no way to read a stored token back, to present one at another scheme, host, or port, to let a run in progress see a new token, or to keep a typed token in the console. It found five low problems:
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Low | A move that also sent `token: null` was logged as "discarded by the move", not "removed". | Logged as removed. `test_adding_replacing_removing_and_discarding_a_token_are_logged_naming_the_agent_only` |
+| 2 | Low | After a change of the token alone, the agent's `credential` was null until the new link read a card, so the console lost "Asks for a token". | The new link keeps the replaced link's `credential` (item 3). `test_a_change_without_a_token_keeps_it_with_one_replaces_it_and_with_null_removes_it` |
+| 3 | Low | A saved agent's token was compared with the callers while feature 009 was off, and an environment agent's was not. | Both compare only with the callers in force (`callers_in_force`). `test_a_caller_s_token_is_no_agent_s_token_only_while_callers_are_in_force` |
+| 4 | Low | A repeated phrase in `docs/web-console.md`. | Corrected. |
+| 5 | Low | Existing tests changed where no task names them. | Named in item 8. |
+
+Each fix's test was shown failing without the fix.
+
+**Checked by hand (T078)** on `freyja_check_006`, port 8030, from an environment file of its own, with the console on 3030 from `pnpm dev`, the stand-in agent on 9988 at this machine's network address asking for `sk-recognizable-key-0001`, and the stand-in model on 9987 as the active profile:
+- Steps 2 and 3 were driven in the console by a Playwright script against the real service.
+  - The add asked first to confirm that the token goes where others on the network path can read it.
+  - The card then showed "Token ends in 0001" and "Asks for a token".
+  - A task handed work to `stub` and was approved. The stand-in saw the card request without the header and the message with it.
+  - The reopened form's Token field was empty, with "Leave empty to keep the stored token", and the page held no token.
+  - Timed from opening the form: 0.4 seconds to the card, and 1.7 seconds to the stand-in's record of the hand-off, against SC-010's two minutes. These are a script's times; a person typing takes longer, well within the two minutes.
+- Steps 4 to 11 were walked through the API:
+  - the other token gave "Agent 'stub' refused the credential Freyja presented." and the refusal's reason; the token changed back worked again;
+  - a port not listed was refused with the rule's 422, and nothing changed;
+  - with the port listed and the service restarted, a move without a token was refused with `credential_missing`, and nothing changed; the move with the token was saved with "0001";
+  - a restart kept it;
+  - with another `FREYJA_SECRET_KEY` the service started, read only the card, and listed the agent with `credential_unreadable`; removing the token cleared the hint.
+- Each change of the token was logged by the agent's name alone, and the FR-019 warning each time a link was made with it. No log held either token or the host's address.
+- The quickstart held as written. `pnpm dev` answers the browser at `localhost`, not `127.0.0.1`, whose requests to its development resources it blocks; the quickstart names neither.

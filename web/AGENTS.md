@@ -23,10 +23,18 @@ end-to-end tests are described in `web/e2e/AGENTS.md`.
   `GET /agents` (`web/lib/agents.ts`, `web/components/agents/`).
 
 - The Agents section adds an
-  agent and changes a saved agent's address and approval choice (`agent-form.tsx`, which
-  keeps nothing once it is sent or closed, asks for confirmation before it sends anything
-  that loosens or tightens approval or moves the agent, and sends the version it opened
-  with), removes a saved agent behind a confirmation (`remove-dialog.tsx`), says how many
+  agent and changes a saved agent's address, token, and approval choice (`agent-form.tsx`,
+  which keeps nothing once it is sent or closed, asks for confirmation before it sends
+  anything that loosens or tightens approval, moves the agent, or changes or removes its
+  token, and sends the version it opened with). Its token field (feature 006) is a password
+  field with autocomplete off, never filled with a stored token; left empty it sends no
+  `token`, and Remove token sends `null`. It asks before a token goes in clear, to an `http`
+  address that is not on this machine (`sendsInClear` in `web/lib/agents.ts`), and a move's
+  confirmation says whether a stored token is kept or discarded (`samePlace`). It tells an
+  unreadable token by the service's sentence (`CREDENTIAL_UNREADABLE`, `tokenUnreadable`).
+  An agent's card shows its token's hint, whether its card asks for a token, and that a
+  token is not used when the card asks for no credential (`agent-card.tsx`).
+  The section removes a saved agent behind a confirmation (`remove-dialog.tsx`), says how many
   pending tasks a move or a removal gave up, checks an agent from
   its card (`check-result.tsx`), and warns above the cards about every agent that cannot be
   used (`agents-warning.tsx`). Feature 010 names an agent's approval choice Manual or Auto:

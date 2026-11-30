@@ -15,7 +15,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from freyja_agent.config import SERVER_NAME_PATTERN, AddressError, canonical_address
+from freyja_agent.config import SERVER_NAME_PATTERN, TOKEN, AddressError, canonical_address
 from freyja_agent.llm.store import BASE_URL_LIMIT, MODEL_LIMIT, NAME_LIMIT, REASON_LIMIT
 from freyja_agent.runtime.saved_agents import InvalidAgentError, check_name
 
@@ -311,6 +311,21 @@ def _agent_address(value: str) -> str:
     raise PydanticCustomError("agent_address", refused)  # pyright: ignore[reportArgumentType]
 
 
+# The rule of an agent's token, in the service's words (feature 006, FR-006). It never repeats
+# what was entered.
+CREDENTIAL_RULE = "The token must be 16 to 4,096 visible ASCII characters, with no space."
+
+
+def _agent_token(value: SecretStr | None) -> SecretStr | None:
+    """A token that keeps the rule, refused in the rule's own sentence; None passes."""
+    if value is not None and TOKEN.fullmatch(value.get_secret_value()) is None:
+        raise PydanticCustomError("agent_token", CREDENTIAL_RULE)
+    return value
+
+
+AgentToken = Annotated[SecretStr | None, AfterValidator(_agent_token)]
+
+
 class AgentCreate(BaseModel):
     """What adding an agent takes: a name and an address (005 FR-006, FR-008).
 
@@ -325,6 +340,8 @@ class AgentCreate(BaseModel):
     name: Annotated[str, AfterValidator(_agent_name)]
     url: Annotated[str, AfterValidator(_agent_address)]
     approval: Literal["required", "none"] = "required"
+    # Feature 006: the agent's token, a secret from the moment it is read (FR-008).
+    token: AgentToken = None
 
 
 def _a_choice(value: str | None) -> str:
@@ -356,6 +373,14 @@ class AgentUpdate(BaseModel):
     version: Annotated[int, Field(ge=1, strict=True)]
     url: Annotated[str | None, AfterValidator(_a_new_address)] = None
     approval: Annotated[Literal["required", "none"] | None, AfterValidator(_a_choice)] = None
+    # Feature 006 (FR-008, FR-011): left out keeps the stored token, a string replaces it,
+    # and null removes it. Whether it was sent is ``token_sent``.
+    token: AgentToken = None
+
+    @property
+    def token_sent(self) -> bool:
+        """Whether the request named the token at all, a null that removes it included."""
+        return "token" in self.model_fields_set
 
 
 class AgentChanged(BaseModel):
@@ -411,6 +436,9 @@ class AgentCheck(BaseModel):
             "certificate",
             "host_forbidden",
             "name_unresolved",
+            # Request 4: a saved agent's stored token cannot be presented.
+            "credential_unreadable",
+            "credential_is_callers",
         ]
         | None
     )

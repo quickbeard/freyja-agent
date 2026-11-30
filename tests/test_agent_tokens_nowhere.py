@@ -30,7 +30,7 @@ from freyja_agent.delegates.a2a_agents import PROGRESS_LIMIT, kept_progress, sta
 from freyja_agent.delegates.addresses import AGENT_WITHHELD, TOKENS
 from freyja_agent.delegates.agent_transport import CheckedTransport
 from tests.a2a_stub import StubAgent, make_stub
-from tests.conftest import A2aApp, holds_port
+from tests.conftest import TEST_SECRET, A2aApp, holds_port
 from tests.fakes import FailingChatModel, FakeClock, ScriptedChatModel
 from tests.nowhere import KEY, MARK, NEW_KEY, Seen, kept, no_key, strings
 from tests.telemetry_capture import Captured
@@ -418,3 +418,132 @@ def test_an_agent_s_token_is_in_no_refusal_and_no_line_about_an_agent_that_canno
         assert texts, f"nothing was searched in {where}"
         no_key(texts, KEY, MARK)
         no_hint(texts)
+
+
+# Request 4 (T063): a saved agent's token, entered, replaced, removed, and discarded through
+# the routes, and refused for its form and for its version.
+
+SAVED_URL = "http://127.0.0.1:9461"
+MOVED_URL = "http://127.0.0.1:9462"
+# The made-up tokens' last four characters.
+HINTS = (KEY[-4:], NEW_KEY[-4:])
+
+
+def test_a_saved_agent_s_token_is_in_nothing_its_routes_return_keep_or_log(
+    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A saved agent is added with ``KEY``, handed work by a run whose stand-in repeats the
+    token, has its token replaced by ``NEW_KEY`` and handed work again, removed, entered
+    again, and discarded by a move. Requests that break the rule or name an earlier version
+    are refused. Every answer, stream, thread, and line logged is searched for both tokens,
+    and their last four characters stand only in ``token_hint``."""
+    numbers = itertools.count(1)
+    agent = make_stub(
+        "helper", token=KEY, repeat_token=True, task_ids=lambda: f"task-{next(numbers)}"
+    )
+    model = ScriptedChatModel(
+        script=[
+            call("handoff_to_helper", "h1", message="With the first token."),
+            AIMessage(content="Done."),
+            call("handoff_to_helper", "h2", message="With the second token."),
+            AIMessage(content="Done again."),
+        ]
+    )
+    made = make_a2a_app(model, {}, secret_key=TEST_SECRET)
+    made.add_stub(SAVED_URL, agent)
+    made.add_stub(MOVED_URL, make_stub("helper"))
+    answers: list[Any] = []
+
+    written = Written()
+    logging.getLogger().addHandler(written)
+    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+        seen = Seen(client, sse_events)
+
+        def agents_route(method: str, path: str = "/agents", **kwargs: Any) -> Any:
+            response = seen.call(method, path, **kwargs)
+            if response.is_success:
+                answers.append(response.json())
+            return response
+
+        # Refused before anything is saved: no token for a card that asks for one, and
+        # tokens that break the rule.
+        assert agents_route("POST", json={"name": "helper", "url": SAVED_URL}).status_code == 409
+        for broken in (KEY[:15], KEY.replace("-", " "), (KEY * 200)[:4097]):
+            body = {"name": "helper", "url": SAVED_URL, "token": broken}
+            assert agents_route("POST", json=body).status_code == 422
+        added = agents_route(
+            "POST", json={"name": "helper", "url": SAVED_URL, "approval": "none", "token": KEY}
+        )
+        assert added.status_code == 201, added.text
+        agent_id = added.json()["id"]
+        path = f"/agents/{agent_id}"
+        first = seen.stream("/threads/s-1/runs", {"message": "First."}, debug="true")
+        assert first[-1] == ("end", {"status": "completed"})
+
+        replaced = agents_route("PATCH", path, json={"version": 1, "token": NEW_KEY})
+        assert replaced.status_code == 200, replaced.text
+        agent.token = NEW_KEY
+        second = seen.stream("/threads/s-2/runs", {"message": "Second."}, debug="true")
+        assert second[-1] == ("end", {"status": "completed"})
+        # An earlier version, and a token that breaks the rule, on a change.
+        assert agents_route("PATCH", path, json={"version": 1, "token": KEY}).status_code == 409
+        broken_change = {"version": 2, "token": KEY.replace("-", " ")}
+        assert agents_route("PATCH", path, json=broken_change).status_code == 422
+        steps: list[dict[str, Any]] = [
+            {"version": 2, "token": None},
+            {"version": 3, "token": KEY},
+            {"version": 4, "url": MOVED_URL},
+        ]
+        for body in steps:
+            assert agents_route("PATCH", path, json=body).status_code == 200
+        assert agents_route("POST", f"{path}/check").status_code == 200
+        agents_route("GET")
+        for thread in ("s-1", "s-2"):
+            seen.state(thread)
+        seen.call("GET", "/tools")
+        stored = repr(client.portal.call(made.saved_agents.list_agents))
+        in_threads = kept(made.runtime.agent.checkpointer)
+    logging.getLogger().removeHandler(written)
+
+    # What was driven happened: both runs reached the stand-in, which repeated each token
+    # where the service took it out, and each change of the token was logged.
+    assert [m.text for m in agent.record.messages] == [
+        "With the first token.",
+        "With the second token.",
+    ]
+    rpc = [ok for path, ok in agent.record.authorized if path != "/.well-known/agent-card.json"]
+    assert rpc and all(rpc)
+    assert any(REPEATED in text for text in in_threads)
+    lines = [record.getMessage() for record in caplog.records]
+    assert [line for line in lines if line.startswith("Agent helper: its token was ")] == [
+        "Agent helper: its token was added",
+        "Agent helper: its token was replaced",
+        "Agent helper: its token was removed",
+        "Agent helper: its token was added",
+        "Agent helper: its token was discarded by the move",
+    ]
+    shown = [
+        agent.get("token_hint")
+        for answer in answers
+        for agent in [answer, answer.get("agent") or {}, *answer.get("agents", [])]
+    ]
+    assert set(HINTS) <= set(shown)
+    # The store keeps the token encrypted, and none after the move.
+    assert MARK not in stored
+
+    everything = {
+        "answers and streams": [text for text in seen.texts if "/agents" not in text],
+        "the Agents answers": [
+            text for answer in answers for text in strings(answer, but="token_hint")
+        ],
+        "the refusals": [text for text in seen.texts if "/agents" in text and " -> 2" not in text],
+        "the checkpointer": in_threads,
+        "the log as it was written": written.lines,
+        "the log": logged_by_the_service(caplog),
+    }
+    for where, texts in everything.items():
+        assert texts, f"nothing was searched in {where}"
+        no_key(texts, KEY, NEW_KEY, MARK)
+        for text in texts:
+            for hint in HINTS:
+                assert not holds_port(text, hint), f"{hint!r} found in {where}: {text[:300]}"

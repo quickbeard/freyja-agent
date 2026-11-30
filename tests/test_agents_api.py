@@ -630,9 +630,9 @@ def test_the_card_is_read_within_the_lesser_of_the_startup_limit_and_twenty_seco
         assert registry is not None
         read = registry.read_card
 
-        async def reading(*args: Any, limit: float) -> Any:
+        async def reading(*args: Any, limit: float, **others: Any) -> Any:
             limits.append(limit)
-            return await read(*args, limit=limit)
+            return await read(*args, limit=limit, **others)
 
         monkeypatch.setattr(registry, "read_card", reading)
         assert add(client).status_code == 201
@@ -1960,9 +1960,9 @@ def test_a_move_reads_the_card_within_the_lesser_of_the_startup_limit_and_twenty
         assert registry is not None
         read = registry.read_card
 
-        async def reading(*args: Any, limit: float) -> Any:
+        async def reading(*args: Any, limit: float, **others: Any) -> Any:
             limits.append(limit)
-            return await read(*args, limit=limit)
+            return await read(*args, limit=limit, **others)
 
         monkeypatch.setattr(registry, "read_card", reading)
         assert move(client, record).status_code == 200

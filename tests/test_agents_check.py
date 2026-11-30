@@ -196,11 +196,20 @@ def mend_it(app: Checked) -> None:
 
 # Every code a card read finds, apart from the three of a connection to a remote agent, which
 # an in-process stand-in cannot give: a certificate, a forbidden destination, and a name that
-# does not resolve are each reached in `test_agent_refusals.py` (feature 006, request 3).
+# does not resolve are each reached in `test_agent_refusals.py` (feature 006, request 3). Nor
+# the two of a saved agent's stored token, which no card gives: they are reached in
+# `test_agent_tokens_api.py` (request 4).
 CODES = [
     code
     for code in get_args(CardCode)
-    if code not in ("certificate", "host_forbidden", "name_unresolved")
+    if code
+    not in (
+        "certificate",
+        "host_forbidden",
+        "name_unresolved",
+        "credential_unreadable",
+        "credential_is_callers",
+    )
 ]
 
 

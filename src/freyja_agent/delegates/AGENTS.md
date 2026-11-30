@@ -34,8 +34,10 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
   and shown (`card_details`, `cleaned`).
 
 - `agent_tokens.py` is an agent's token (feature 006): its rule (`TOKEN`, from the settings module),
-  the last four characters that may be shown (`token_hint`), and whether it is a caller's
-  (`equals_a_callers`). A link presents its token through the SDK's per-call hook
+  the last four characters that may be shown (`token_hint`), whether it is a caller's
+  (`equals_a_callers`), and a saved agent's token encrypted and read under
+  `FREYJA_SECRET_KEY` (`encrypt_token`, `decrypt_token`, `TokenSecretMissingError`,
+  `TokenUnreadableError`). A link presents its token through the SDK's per-call hook
   (`BearerToken` in `a2a_agents.py`) only when the card it last read asks for a bearer
   token, and its client refuses to carry a credential to another place than the agent's
   address (`CredentialElsewhereError`).
@@ -61,7 +63,10 @@ and the map of the other directories are in the `AGENTS.md` at the root of the r
   010: an agent's tools run without approval only when the mode is `auto` and its choice
   allows it, `AgentSet.gated`), and the saved agents that are not in use. It refuses an entry that is invalid in itself at startup, tries every agent at once,
   warns about one it cannot use, makes a new set when the saved agents' revision moved, and
-  closes a link once no set that is held has it.
+  closes a link once no set that is held has it. A saved agent's link is kept by its
+  `link_key` and made with its token, decrypted when the link is made; a token that cannot
+  be read, or that is a caller's, gives a link that reads the card and gives that reason
+  (`withheld`).
 
 - `a2a_tools.py` builds each agent's
   `handoff_to_<agent>` and `cancel_<agent>_task` tools over the send ledger, so a step that

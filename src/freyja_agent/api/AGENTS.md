@@ -84,7 +84,10 @@ other directories are in the `AGENTS.md` at the root of the repository.
   `POST /agents/{id}/check`, which reads an agent's card again through its link and says
   whether the agent can be used; the first three are the only answers of the service that hold
   a saved agent's address; and `PUT /agents/mode`, which sets the agents' approval mode
-  (feature 010), returned with the list as `mode`;
+  (feature 010), returned with the list as `mode`; since feature 006 an add and a change take
+  a saved agent's `token`, encrypted before it is stored and refused when no secret is set
+  (`secret_not_configured`) or it is a caller's (`token_not_allowed`), and the answers give
+  every agent's `token_hint` and `credential`;
 
 - `llm.py` the profile routes under `/llm`: `GET /llm/profiles`, `POST /llm/profiles`,
   `PATCH` and `DELETE /llm/profiles/{id}`, and `POST /llm/profiles/{id}/activate`, none of which
