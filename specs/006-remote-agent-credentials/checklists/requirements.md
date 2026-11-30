@@ -77,3 +77,10 @@
   unspecified, or link-local address is refused each time the service connects (candidate 5,
   new FR-005a, SC-014). The other three were confirmed as written. Candidates 2 and 7 to 10
   were not asked about and stay as written.
+- Validated again on 2026-11-30 after the spec was read against feature 005 as built and
+  features 007 to 011, as its Assumptions asked before planning: 16 of 16 items still pass.
+  The term "allowed host" became "agent host", apart from `FREYJA_ALLOWED_HOSTS`; the approval
+  rule follows feature 010's own mode and switch; the list of threads, kept progress, and
+  telemetry joined the places a token and a remote host must not reach. Three questions were
+  answered by the owner and are in the spec's Clarifications: console runs leave a host's bare
+  name, a held task looks like any pending task, and a token equal to a caller's is refused.
