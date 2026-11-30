@@ -64,7 +64,9 @@ A saved agent whose address is no longer accepted at a start becomes one more re
   1. resolves the host with `anyio.getaddrinfo`, which does not block the event loop;
   2. judges every address it gets: an IPv4-mapped, 6to4, or Teredo IPv6 address by its IPv4 part, and `0.0.0.0/8` as unspecified;
   3. refuses with `ForbiddenDestination`, a subclass of `httpcore.ConnectError`, when any of those addresses is loopback, unspecified, or link-local;
-  4. otherwise connects to the first address with the inner backend.
+  4. otherwise connects with the inner backend to those addresses in the order they were resolved, to the next one when one does not answer.
+
+  A connection is checked when it is opened. One the pool keeps open and uses again leads where it was checked (FR-005a). Resolving, connecting, and setting up TLS happen inside the request that opens the connection, so they count within its time limit: the card read's or the call's (`asyncio.timeout`, *verified* for both in `agent_cards.py` and `a2a_agents.py`).
 
   `connect_unix_socket` is refused.
 - **Where it applies**: every connection, since httpcore calls `connect_tcp` for each new connection (`httpcore/_async/connection.py:113-124`, *verified*). TLS still uses the address's host name for SNI and for checking the certificate (`:149-156`, *verified*; *run*: a wrapper that dialled 127.0.0.1 for `https://localhost` passed verification with SNI `localhost`).
@@ -74,7 +76,7 @@ A saved agent whose address is no longer accepted at a start becomes one more re
 - httpcore's network backend is the one public hook at the moment of connecting. `AsyncConnectionPool(network_backend=...)`, `AsyncNetworkBackend`, and `AnyIOBackend` are public.
 - `httpx.AsyncHTTPTransport` does not take a backend, so the subclass sets its `_pool` attribute. That attribute is httpx's own, not Deep Agents', so the private-import rule does not apply.
 - A test pins it: it fails if the pool of an `AgentTransport` is not the checked one, which shows an httpx upgrade that renames the attribute.
-- **Any address forbidden refuses the whole connection.** A name that leads to a loopback address among others is exactly the trick FR-005a guards against. The cost is giving up the fallback to a second address when the first does not answer.
+- **Any address forbidden refuses the whole connection.** A name that leads to a loopback address among others is exactly the trick FR-005a guards against. When none is forbidden, every address is one the deployment vouches for, so falling back to the next one when the first does not answer gives up nothing (checklist F2).
 
 **Alternatives considered**:
 - A hand-written `AsyncBaseTransport`. Rejected: it would copy httpx's private mapping of exceptions and its response streams.
