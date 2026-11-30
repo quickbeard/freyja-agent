@@ -1,0 +1,298 @@
+# Implementation Plan: Delegate Agents on Other Machines, with a Credential
+
+**Branch**: `006-remote-agent-credentials` | **Date**: 2026-11-30 | **Spec**: [spec.md](spec.md)
+
+**Input**: Feature specification from `/specs/006-remote-agent-credentials/spec.md`, as read again against features 005 and 007 to 011 on 2026-11-30.
+
+## Summary
+
+Let Freyja hand work to an agent that runs elsewhere, and present it a bearer token. A deployment names the places agents may be, as `host:port` entries of a new setting, `FREYJA_A2A_AGENT_HOSTS`. An address is accepted when it is on this machine, as today, or at one of those places, for environment agents and saved agents alike. Nothing is looked up to decide.
+
+**Every connection is checked.** Each time the service connects to a remote agent, the address the name resolves to is checked, and the connection goes to that checked address. A loopback, unspecified, or link-local destination is refused. This is done by a network backend under httpx's connection pool. Every agent's TLS is verified against the machine's trust store, no longer certifi's.
+
+**The token.** An agent may have one token:
+- an environment agent's is a new `token` field of its entry in `FREYJA_A2A_AGENTS`;
+- a saved agent's is entered in the Agents section and stored Fernet-encrypted under `FREYJA_SECRET_KEY`, with the helpers feature 004 uses for model keys.
+
+**When it is sent.** The card is read without the token. What the card asks for is computed from its requirements and every skill's: no credential, a bearer token, or another kind. Only when it asks for a bearer token does the SDK client get an interceptor that adds `Authorization: Bearer` to every call it makes: message, answer, task read, cancel.
+- Interfaces stay pinned to the configured scheme, host, and port.
+- Redirects are not followed.
+- A request hook refuses a token on any other origin.
+
+**A refused token.** It is recognized from the cause chain of the error, and given a fixed reason of the service's own words. It marks the agent unreachable and turns the hand-off into an error result. It also stops the worker from reading that agent's tasks until the token changes, a message is accepted, or the service restarts.
+
+**A token belongs to its place.** A move to another scheme, host, or port clears it in the same transaction, unless a new one is given. A token change moves a token version that is part of the link's key and not of the task's ref. So runs that start afterwards use the new token, a run in progress keeps its own, and no task is given up.
+
+**Nothing leaks.** No token appears beyond its last four characters:
+- 009's token scrubber gains a group for agents' tokens;
+- replies, progress, reasons, error results, the list of threads, a console run's events, and every log record are cleaned of it;
+- progress is cleaned before it is cut.
+
+A remote host by itself is removed from text the service words, from log records, and from libraries' lines. It is left where an agent wrote it, and, by the owner's answer, in a console run's text other than whole addresses.
+
+Approval does not change. The agent's own mode and the switch decide, as for a local agent.
+
+Design details are in [research.md](research.md), the entities and the migration in [data-model.md](data-model.md), the settings and the API in [contracts/](contracts/), and the manual walk-through in [quickstart.md](quickstart.md).
+
+## Technical Context
+
+**Language/Version**: Python 3.12 for the service (`.python-version`), managed by uv with the committed `uv.lock`, src layout. TypeScript on Node with pnpm for the web app (`web/pnpm-lock.yaml`).
+
+**Primary Dependencies**: no package is added on either side.
+- The service uses a2a-sdk 1.3.0 (its `ClientCallInterceptor`), httpx 0.28.1 and httpcore 1.0.9 (`AsyncConnectionPool` with a `network_backend`), anyio 4.15.1 (`getaddrinfo`), the standard library's `ssl`, and the existing Fernet helpers over `cryptography` 50.0.2.
+- The web app is Next.js 16 with the App Router, React 19, Tailwind CSS 4, shadcn/ui, and swr, as it is.
+
+**Storage**: the existing Postgres database.
+- Migration 3 adds three columns to `freyja_agents`: `token_encrypted` (nullable), `token_hint` (nullable), and `token_version` (default 0). It changes nothing else, so an older build works on the newer schema.
+- A remote destination is stored in the existing UNIQUE `destination` column, in a form that cannot equal a local one.
+- The in-memory saved-agent store gains the same fields.
+
+**Testing**: pytest with pytest-asyncio, the scripted chat model, in-memory persistence, and the stand-in agent in process, as before.
+- The stand-in gains a required token, a record of each request's `Authorization` header, a redirect on its RPC route, a card that points elsewhere, and an answer that repeats its token.
+- The check of where a connection leads is tested with a resolver and an inner backend of the test's own.
+- Trust is tested with two TLS listeners on loopback whose authority the test makes with `cryptography`.
+- The Postgres tests cover migration 3 and the store's token transitions.
+- The web app uses Vitest, and Playwright in Chromium and Firefox with the service's answers handed to the page.
+- No network, no agent installed or running.
+
+**Target Platform**: a Linux server process (uvicorn), one or more instances sharing one database. Agents may now be on other hosts the deployment names. A current desktop browser for the console.
+
+**Project Type**: web application. The service is in `src/freyja_agent/` and the web app in `web/`.
+
+**Performance Goals**:
+- One more name resolution per new connection to a remote agent. Connections are pooled per link.
+- One Fernet decryption per saved agent with a token, when its link is made, not per request.
+- No added request per run.
+- The scrubber's work grows with the number of tokens and remote hosts. Both are bounded: at most 20 saved agents beside the environment's.
+
+**Constraints**:
+- No token on a card request, at another origin, or to an agent whose card asks for none (SC-004).
+- No connection to a loopback, unspecified, or link-local destination for a remote agent (SC-014).
+- No verification switched off (FR-018).
+- No token beyond four characters, and no remote host outside the Agents routes' `url`, in anything returned, streamed, kept, sent to a collector, or logged (SC-005, SC-006).
+- A run in progress keeps its token (FR-010).
+- No blocking I/O in async code: name resolution goes through `anyio.getaddrinfo` (Ruff `ASYNC`).
+- SQL through psycopg's `sql` module with the Semgrep mark.
+- The web app holds no credential and calls no agent (principle III).
+
+**Scale/Scope**:
+- At most 50 agent hosts and 20 saved agents.
+- One new setting and one new field of an existing one.
+- Three columns.
+- Two new fields in an agent's answer, one new field in each change request, two new refusal codes, and ten new reasons.
+- Two new modules in the service (`delegates/agent_transport.py`, `delegates/agent_tokens.py`) and one new Playwright spec.
+
+Out of scope per the spec: authentication of Freyja's own API, other kinds of credential, added certificate authorities, proxies, patterns of hosts, and DNS rebinding of the service's API.
+
+## Constitution Check
+
+*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+
+Checked against constitution 1.6.0, before research and again after design.
+
+| Principle | Touched? | How the plan satisfies it | Pre-research | Post-design |
+|---|---|---|---|---|
+| I. Human approval for environment-changing actions | Yes, kept as it is | No tool is added and no classification changes. Whether a message to an agent pauses is decided by the agent's own mode and the switch, generated into the gate from the catalog at every build (005 FR-022 as amended by 010 FR-003), for a remote agent as for a local one (FR-024). A token, a host, and a card's credential never reach the gate (R5). An operator's change of a token is a request to the API behind `refuse_other_origins`, like any change of an agent. A refused token turns a call into an error result. It never sends anything a person did not decide, and never sends twice (R10). | PASS | PASS |
+| II. Protocol-based delegation | Yes | Agents are still reached over A2A through the SDK's client. The token goes through the SDK's own per-call hook, an interceptor (R6). Bearer authentication is what the A2A card declares. No agent framework is imported. | PASS | PASS |
+| III. One runtime, every environment | Yes | One transport rule for every environment. The agent hosts and tokens come from configuration, and an empty list is the safe local default. `build_agent` stays the only assembly point, and the stand-in plays every agent in the tests. The console only shows what the API returns and asks the operator to confirm. Its one check of its own, whether a token would go in clear, decides whether to ask and nothing else, and the service applies the same rule without it (R14). | PASS | PASS |
+| IV. Configuration through settings | Yes, central | **Deployment configuration**: `FREYJA_A2A_AGENT_HOSTS` and an environment agent's token are read through `Settings`, documented in `.env.example`, and empty by default, which is the behavior before the feature (FR-001, FR-003). The list is deployment configuration because it bounds what the unauthenticated API can point the service at (spec, Assumptions). **Operator-managed configuration**: a saved agent's token is kept in the database, changed only through the API, encrypted under `FREYJA_SECRET_KEY`, never returned beyond four characters, never logged, and never written to a thread (R8, R11). Environment agents stay valid as read-only defaults. Nothing is hardcoded; the test hosts and tokens are in the tests only. | PASS | PASS |
+| V. Automated quality gates | Yes | Every FR has a test (map below). The default suites need no network, database, or agent. Name resolution is async, and SQL is composed with `sql` and marked for Semgrep. No dependency is added, so the lock files Trivy reads do not change. The tests' tokens are values `.gitleaks.toml` already lets through, by exact value (R16). pyright reports nothing: the one private attribute set, httpx's `_pool`, is reported by no rule in `standard` mode, and a test pins it (R3). No new Ruff suppression is planned. Each phase keeps both coverage floors; the store's Postgres code is measured as CI runs the suite, with the Postgres tests. | PASS | PASS |
+| VI. Deterministic guardrails before model judgment | Yes, central | Each of these is a fixed rule on configured or stored values, run before any request and independent of a model: whether an address is accepted, whether a connection may go where a name leads, what a card asks for, whether a token is sent and where, whether a token equals a caller's, and whether a refused agent is read again (R2, R3, R5, R6, R9, R10). | PASS | PASS |
+| Technology constraints | Yes | Python 3.12, uv, src layout, Deep Agents over LangGraph, FastAPI, Ruff, pyright at its pinned version. The web app stays Next.js with TypeScript, pnpm, Biome, and Vitest. | PASS | PASS |
+
+No deviation. Three additions carry complexity and are justified here:
+
+- **A network backend under httpx's pool** (R3). FR-005a asks for a check at each connection that the connection then honors. The network backend is the one place where the address dialled is known and TLS still checks the name. The subclass sets httpx's `_pool`, and a test fails if httpx stops using it.
+- **A link key apart from the task ref** (R7). A token change must reach the next runs and not a run in progress, and must give up no task. One ref cannot do both.
+- **Groups in the token scrubber, and bare-host removal with a protected name** (R11, R12). One scrubber keeps one place to search. The groups stop callers and agents erasing each other's tokens. Bare-host removal is a separate method, so that the places the owner and FR-023 exclude keep the old behavior.
+
+## Project Structure
+
+### Documentation (this feature)
+
+```text
+specs/006-remote-agent-credentials/
+├── spec.md              # from /speckit-specify, clarified, read again 2026-11-30
+├── plan.md              # This file
+├── research.md          # Phase 0: decisions R1 to R18, what is not verified, what is not covered
+├── data-model.md        # Phase 1: settings, columns, link fields, reasons, transitions
+├── quickstart.md        # Phase 1: manual validation, one section per user story
+├── contracts/
+│   ├── README.md        # what is where
+│   ├── settings.md      # FREYJA_A2A_AGENT_HOSTS and an entry's token
+│   └── agents-api.md    # the Agents routes' changes, refusals, and reasons
+├── checklists/
+│   └── requirements.md  # from /speckit-specify
+└── tasks.md             # from /speckit-tasks (not created by /speckit-plan)
+```
+
+### Source Code (repository root)
+
+```text
+src/freyja_agent/
+├── config.py                  # + a2a_agent_hosts and its validator (R1); canonical_address and
+│                              #   destination take the agent hosts (R2); A2aAgentConfig gains
+│                              #   token; Settings checks each environment agent's address,
+│                              #   user name, and token against the hosts and the callers (R2, R9)
+├── delegates/
+│   ├── agent_transport.py     # NEW: CheckedBackend and ForbiddenDestination; AgentTransport
+│   │                          #   with the checked pool; the machine's TLS context (R3, R4)
+│   ├── agent_tokens.py        # NEW: the token rule, the hint, encrypt and decrypt with the
+│   │                          #   agents' own errors and sentences, the comparison with
+│   │                          #   callers' tokens (R8, R9)
+│   ├── agent_cards.py         # card_credential (R5); card_code without the blanket refusal;
+│   │                          #   the new codes and sentences; failure_code over a cause
+│   │                          #   chain (R10)
+│   ├── a2a_agents.py          # AgentLink gains token, credential, problem, refused; the
+│   │                          #   BearerToken interceptor and the origin hook (R6);
+│   │                          #   default_transport picks AgentTransport for a remote
+│   │                          #   address; describe cleans tokens and bare hosts; progress
+│   │                          #   cleaned before the cut; _poll stops at a refusal (R10, R11)
+│   ├── a2a_tools.py           # replies and outcomes cleaned of tokens; a refusal on a
+│   │                          #   hand-off, answer, or cancel is its own error result (R10)
+│   ├── agent_registry.py      # links keyed by link_key; tokens decrypted into links and given
+│   │                          #   to the scrubber; host_not_allowed as a reason not to be in
+│   │                          #   use; the warnings of FR-019 and FR-027 (R2, R7, R8)
+│   ├── delegation_worker.py   # reads no task of a refused link; a refusal on a check marks it
+│   │                          #   (R10)
+│   └── addresses.py           # TokenScrubber groups; remote hosts and scrub_hosts; the record
+│                              #   factory cleans both groups and bare hosts, never an agent's
+│                              #   name (R11, R12)
+├── runtime/
+│   ├── migrations.py          # + migration 3 (data-model)
+│   ├── saved_agents.py        # the token fields, link_key, and the transitions: enter,
+│   │                          #   replace, remove, discard on a move (R7)
+│   ├── callers.py             # TOKENS.set("callers", ...)
+│   └── unattended.py          # a console run's events cleaned of tokens as well (R11)
+└── api/
+    ├── agents.py              # token on add and change; secret_not_configured and
+    │                          #   token_not_allowed; token_hint and credential in answers; the
+    │                          #   log lines of FR-027 (R13)
+    ├── schemas.py             # AgentCreate.token, AgentUpdate.token (keep, replace, null
+    │                          #   removes), Agent.token_hint, Agent.credential, the new reasons
+    └── thread_index.py        # a run's error cleaned of tokens when read, as of addresses
+
+tests/
+├── a2a_stub.py                        # required token, header record, RPC redirect, a card
+│                                      #   that points elsewhere, an answer with the token,
+│                                      #   --host and --token as a process (R15)
+├── conftest.py                        # make_a2a_app with agent hosts and tokens
+├── nowhere.py                         # + no_host
+├── test_agent_hosts.py                # NEW: the setting, its refusals, canonical_address and
+│                                      #   destination for remote addresses, environment
+│                                      #   entries at startup (FR-001 to FR-005, FR-007)
+├── test_agent_transport.py            # NEW: CheckedBackend on every forbidden form, at every
+│                                      #   connection; the pool in use; trust with a made-up
+│                                      #   authority (FR-005a, FR-018)
+├── test_agent_credentials.py          # NEW: card_credential over every shape; who is sent the
+│                                      #   token, where, and on which requests; redirects;
+│                                      #   cards that point elsewhere (FR-012 to FR-015)
+├── test_agent_refusals.py             # NEW: each reason; error results; the worker stops and
+│                                      #   starts again; no repeat of a refused request
+│                                      #   (FR-016, FR-017)
+├── test_agent_tokens_api.py           # NEW: add, replace, remove, move, secret missing or
+│                                      #   changed, a caller's token, stale versions, runs in
+│                                      #   progress and paused (FR-008 to FR-011, FR-019)
+├── test_agent_tokens_nowhere.py       # NEW: two recognizable tokens searched for everywhere
+│                                      #   (FR-020, FR-021, SC-005)
+├── test_agents_address_nowhere.py     # + a remote host, the new refusals in CONTRACT (FR-023)
+├── test_thread_index_nowhere.py       # + a token and a remote host
+├── test_telemetry_nowhere.py          # + a token and a remote host
+├── test_addresses.py                  # + scrub_hosts, the protected name, token groups
+├── test_saved_agent_store.py          # + the token transitions
+├── test_agent_cards.py                # CHANGED: auth_required's sentence; a card that declares
+│                                      #   and does not require is usable
+├── test_migrations.py                 # + RELEASED[3]
+└── integration/
+    ├── test_migrations_postgres.py    # applies migration 3
+    └── test_saved_agents_postgres.py  # + the token transitions, under two pools
+
+web/
+├── lib/agents.ts              # token in NewAgent and AgentChange (null removes); token_hint
+│                              #   and credential in Agent; the new reasons
+├── components/agents/
+│   ├── agent-form.tsx         # the token field; Remove token; the clear-text confirmation;
+│   │                          #   the move confirmation says kept or discarded (R14)
+│   └── agent-card.tsx         # Token ends in XXXX; asks for a token; token not used
+├── __tests__/lib/agents.test.ts, __tests__/components/agents/agent-form.test.tsx,
+│   agent-card.test.tsx        # + the above
+└── e2e/
+    ├── api.ts                 # + agents with tokens; the new sentences; auth_required's new one
+    └── agents-token.spec.ts   # NEW: User Story 3's console part
+```
+
+Also edited:
+- `.env.example`: `FREYJA_A2A_AGENT_HOSTS`, and `token` in the `FREYJA_A2A_AGENTS` example.
+- `README.md` and `docs/agents.md`: remote agents and tokens. `docs/agents.md` stops saying agents are loopback-only.
+- `src/freyja_agent/AGENTS.md`: the new setting.
+- `src/freyja_agent/delegates/AGENTS.md`: the two new modules.
+- `specs/003-a2a-agent-delegation/contracts/agent-config.md`: the token field and the address rule.
+- `specs/005-web-delegate-agents/contracts/openapi.yaml`: the additions of [contracts/agents-api.md](contracts/agents-api.md), marked "Added by feature 006", in the phase that builds them.
+
+**Structure Decision**: the two existing projects, each in its place.
+- **`delegates/`**: what reaches an agent stays here. The transport and the tokens get modules of their own, so `a2a_agents.py`, already the largest module there, gains only what the link holds.
+- **`runtime/`**: the token columns live with the saved agents' store.
+- **`api/`**: only the routes' fields change.
+
+### Phases
+
+Each phase is one pull request and leaves the suite passing and the README and `docs/` true. With no agent host and no token configured, the service after any phase is what it was before the feature, apart from what FR-028 lists.
+
+| Phase | What it builds | Stories | Shown working by |
+|---|---|---|---|
+| 1 | Where an agent may be, and the connection: `FREYJA_A2A_AGENT_HOSTS`; remote addresses for environment and saved agents, their destination, and `host_not_allowed`; `CheckedBackend` and the machine's trust for every agent; bare-host removal (FR-023), so that no remote host leaks from the first phase that accepts one; the proofs of a remote host in the address, thread-index, and telemetry tests. No token yet: a card that asks for one is refused, as before. | 1 (without the token), and the host part of 4 | Section 1 of the quickstart with an agent whose card asks for no credential; `test_agent_hosts.py`, `test_agent_transport.py` |
+| 2 | Environment agents' tokens and when a token is sent: the entry's `token` and its rules, the comparison with callers' tokens; `card_credential`; the interceptor and the origin hook; the scrubber's agents' group, with replies, progress (before the cut), reasons, console runs, and the list of threads cleaned; the new proof of no token. | 1, and 2 apart from refusals | Sections 1 and 2.2, 2.3; `test_agent_credentials.py`, `test_agent_tokens_nowhere.py` |
+| 3 | Refusals: `failure_code` and every new reason; error results; the link's `refused` and the worker; the warnings and log lines of FR-019 and FR-027. | 2 | Section 2.1; `test_agent_refusals.py` |
+| 4 | Saved agents' tokens: migration 3, the store's transitions, the routes and their refusals, the 005 contract's additions, the console's form, card, and confirmations, and the end-to-end spec. | 3 | Section 3; `test_agent_tokens_api.py`, `web/e2e/agents-token.spec.ts` |
+| 5 | The quickstart walked by hand and corrected; the proofs run over every route and sink with both kinds of agent; `README.md`, `docs/agents.md`, the `AGENTS.md` files, and the 003 contract read against the code. | 4, and all | Every section of the quickstart |
+
+Why this order:
+- **Phase 1 first.** The connection's check and bare-host removal come in the first phase that accepts a remote address, so no phase can reach a forbidden destination or leak a host.
+- **Phase 2.** The token comes only once it can be sent nowhere but its agent, and cleaned from everything.
+- **Phase 3.** Refusals follow because they need a token to refuse. Until phase 3, a refusal is reported as feature 005 reports any failure, through `describe`, which already cleans the token from phase 2.
+- **Phase 4.** Saved tokens come last among the builds. They need the secret, the store, the routes, and the console together, and environment agents already show the whole path.
+
+### Requirement to test map
+
+| Requirement | Tests |
+|---|---|
+| FR-001, FR-003 | `test_agent_hosts.py` (each refusal names the setting, not the entry; empty list changes nothing) |
+| FR-002, FR-004, FR-005 | `test_agent_hosts.py`, `test_agents_api.py` (a saved agent refused at add and move; not in use after a restart, its tasks given up, only removal allowed), `test_saved_agent_store.py` (destinations) |
+| FR-005a | `test_agent_transport.py` (every form, every connection, a name that changes), `test_agent_refusals.py` (`host_forbidden`) |
+| FR-006, FR-007 | `test_agent_hosts.py` (environment entries), `test_agent_tokens_api.py` (saved), with a caller's token for both |
+| FR-008, FR-009, FR-010, FR-011 | `test_agent_tokens_api.py`, `test_saved_agent_store.py`, `integration/test_saved_agents_postgres.py`; `web/__tests__/components/agents/agent-form.test.tsx`; `web/e2e/agents-token.spec.ts` |
+| FR-012, FR-013, FR-014, FR-015 | `test_agent_credentials.py` (the stand-in's own record of headers on every request kind; card requests; other origins; redirects) |
+| FR-016, FR-017 | `test_agent_refusals.py`, `test_agent_cards.py` |
+| FR-018 | `test_agent_transport.py` (the made-up authority) |
+| FR-019 | `test_agent_tokens_api.py` (the warning), `agent-form.test.tsx` and `agents-token.spec.ts` (the confirmation) |
+| FR-020, FR-021 | `test_agent_tokens_nowhere.py`, `test_thread_index_nowhere.py`, `test_telemetry_nowhere.py`, `test_addresses.py` (groups; the cut) |
+| FR-022 | `agent-card.test.tsx`, `agent-form.test.tsx`, `agents-token.spec.ts` |
+| FR-023 | `test_agents_address_nowhere.py`, `test_addresses.py` (whole names, the protected name, console runs) |
+| FR-024 | `test_agents_approval.py` and `test_agents_mode.py`, run with a remote agent beside a local one |
+| FR-025 | `test_agent_credentials.py` (an add, a change, a check read the card only; no proxy) |
+| FR-026 | `test_threads_other_origins.py` and `test_agents_api.py` (unchanged routes, new fields) |
+| FR-027 | `test_agent_tokens_api.py`, `test_agent_refusals.py` (log lines) |
+| FR-028 | the existing suite, changed only as research R18 lists |
+| FR-029 | all of the above; `agents-token.spec.ts` for User Story 3's console part |
+
+## Complexity Tracking
+
+None. The Constitution Check passed without deviations before research and after design. The three additions that carry complexity are justified under the Constitution Check above.
+
+## Rollout
+
+- **Every instance first.** Every instance runs this version before the first remote agent or token is saved (spec, Assumptions).
+- **An older build.** It ignores the new columns. A saved agent with a token is, on that build, an agent whose card asks for a credential it cannot present, so it is not used, and no message reaches it. A saved remote agent is worse: that build makes each saved agent's link with `A2aAgentConfig(url=record.url)` (`agent_registry.py:280-288`), whose validator refuses a remote address. So that build's set of agents, and with it its runs, would fail. This is why the spec requires every instance to run this version first, and the release notes repeat it. This is reasoned from the code on `main` and is not tested.
+- **Trust.** Every agent over `https` is verified against the machine's trust store from phase 1, no longer certifi's bundle. An agent whose certificate only certifi trusts stops being reachable, with the reason `certificate`. The release notes say so; the service's image carries the usual public authorities.
+- **Going back.** Going back to an earlier build leaves the columns and the stored tokens in place, unused.
+
+## Corrections to the spec made with this plan
+
+Two statements of the spec are brought in line in the same request:
+
+- **FR-016's list of reasons** gains "the agent's host name could not be resolved". User Story 4, scenario 5, asks that a failure to reach a remote agent, such as a name that cannot be resolved, be reported in the service's own words with its kind. That needs a reason of its own (R10).
+- **SC-012** says the service presents a refused token "zero more times" until one of FR-017's events. The flag that holds it is per instance, as the worker is, so another instance that never met the refusal presents the token once, as an instance just started does. SC-012 now says "on that instance". Storing the flag would need a row for environment agents, which have none (R10).
+
+## What is asked of the owner
+
+Nothing before phase 1. No CI file, `.gitleaks.toml`, coverage floor, `web/vitest.config.mts`, `web/playwright.config.ts`, or the constitution is changed by the plan.
