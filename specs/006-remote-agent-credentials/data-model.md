@@ -133,7 +133,7 @@ unreadable ──enter──▶ stored
 unreadable ──remove agent──▶ (gone)
 ```
 
-Each transition moves `token_version`, `version`, and the revision, and gives up no task. The one exception is the move, which gives tasks up as 005 has it.
+Each transition an operator makes moves `token_version`, `version`, and the revision, and gives up no task, apart from the move, which gives tasks up as 005 has it. The unreadable state moves nothing: it is found when a link is made.
 
 ### A link's refusal
 

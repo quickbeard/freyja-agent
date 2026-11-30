@@ -41,6 +41,13 @@ Decisions recorded while resolving `checklists/security-reliability.md`; its rev
 - Refusing a token equal to a caller's tells nothing that presenting it at the service's own address does not (Assumptions).
 - With no agent host and no token, agents over an encrypted address are verified against the machine's authorities, which FR-028 now lists among its exceptions.
 
+### Analysis 2026-11-30
+
+Changes made after `/speckit-analyze` cross-checked the spec, the plan, and the tasks; the plan's "Analysis" section lists every finding. None was asked of the owner; each is named in the pull request.
+
+- FR-011 and User Story 3, scenario 13: a change of address that would discard the token is refused when the card at the new address asks for a bearer token, as feature 005 refuses any change to an agent that cannot be used.
+- Two scenarios still said "allowed host" after the term became "agent host".
+
 ## User Scenarios & Testing *(mandatory)*
 
 This specification was written as if feature 005 were complete, and was read again against features 005 and 007 to 011 as built (Clarifications). Their terms are used as they are there: an **environment agent** is one named in `FREYJA_A2A_AGENTS`, a **saved agent** is one an operator added through the console, an agent's **own mode** (Manual or Auto) is the approval choice features 003 and 005 gave it, and the **switch** is the instance's Manual/Auto value that decides with it whether a message to the agent waits for a person's decision (feature 010). Four terms are new. A **local** address is one on the service's own machine, the only kind accepted until now; a **remote** address is any other. An **agent host** is a host, with its port, that the deployment has named as a place agents may be reached at; it has nothing to do with the host names the service itself answers to (`FREYJA_ALLOWED_HOSTS`). An agent's **token** is the credential Freyja presents to it. A card **asks for a bearer token**, **asks for no credential**, or **asks for another kind of credential** as FR-012 defines.
@@ -55,7 +62,7 @@ A person who deploys Freyja runs an agent as a service of its own, in another co
 
 **Acceptance Scenarios**:
 
-1. **Given** a host named as allowed and an environment agent at an address on that host, **When** the service starts, **Then** it reads the agent's card at that address, the orchestrator and its subagent have the agent's two tools, and the catalog lists the agent with no address.
+1. **Given** an agent host and an environment agent at an address on that host, **When** the service starts, **Then** it reads the agent's card at that address, the orchestrator and its subagent have the agent's two tools, and the catalog lists the agent with no address.
 2. **Given** such an agent whose card asks for a bearer token, and a token configured for it, **When** a hand-off to it is approved, **Then** the agent receives the message with the token, and the result reaches the orchestrator as for a local agent.
 3. **Given** such an agent, **When** the orchestrator, its subagent, a background run, a console run (feature 007), or a thread another agent started (feature 009) proposes a hand-off, a follow-up, an answer, or a cancel to it, **Then** whether the run pauses is decided by the agent's own mode and the switch, exactly as for a local agent.
 4. **Given** an environment agent at a remote address whose host is not allowed, **When** the service starts, **Then** startup fails with an error that names the agent and the rule, and not the address.
@@ -97,7 +104,7 @@ An operator adds an agent in the Agents section whose address is on an agent hos
 
 **Why this priority**: It brings to saved agents what the first two stories give environment agents. It comes third because a deployment can already be run with environment agents alone, and because it adds the one new place where a token is typed, stored, and shown.
 
-**Independent Test**: With a host allowed and the stand-in agent that asks for a token running there, add it through the console with its address and token. Its card shows that it has a token ending in the right four characters; a hand-off to it is approved and reaches the stand-in with the token. Replace the token with a wrong one: the next hand-off gives an error result, and the card says the agent refused the credential. Put the right one back: hand-offs work again. Try to add an agent on a host that is not allowed: refused at the address, and nothing is saved. Restart the service: the agent and its token are still there.
+**Independent Test**: With an agent host listed and the stand-in agent that asks for a token running there, add it through the console with its address and token. Its card shows that it has a token ending in the right four characters; a hand-off to it is approved and reaches the stand-in with the token. Replace the token with a wrong one: the next hand-off gives an error result, and the card says the agent refused the credential. Put the right one back: hand-offs work again. Try to add an agent on a host that is not allowed: refused at the address, and nothing is saved. Restart the service: the agent and its token are still there.
 
 **Acceptance Scenarios**:
 
@@ -113,7 +120,7 @@ An operator adds an agent in the Agents section whose address is on an agent hos
 10. **Given** the secret that protects stored credentials is not set, **When** the operator saves an agent with a token, **Then** nothing is saved and the form names the missing setting; an agent with no token can still be saved.
 11. **Given** a saved agent, **When** the service restarts, **Then** the agent is listed with the same token, and requests to it carry it.
 12. **Given** several service instances share one database, **When** a token is added, replaced, or removed through one of them, **Then** a run that starts on any instance afterwards uses the token as it is now.
-13. **Given** a saved agent with a token, **When** its address is changed to another scheme, host, or port and the request gives no token, **Then** the stored token is discarded with the change, the confirmation said so, and the agent has none at its new address; a request sent straight to the service behaves the same.
+13. **Given** a saved agent with a token, **When** its address is changed to another scheme, host, or port and the request gives no token, **Then** the stored token is discarded with the change, the confirmation said so, and the agent has none at its new address; a request sent straight to the service behaves the same. When the card at the new address asks for a bearer token, the change is refused because the agent could not be used there, as feature 005 refuses any change of address to an agent that cannot be used, and nothing changes.
 14. **Given** a saved agent with a token, **When** only the path of its address is changed, **Then** the stored token is kept.
 
 ---
@@ -186,7 +193,7 @@ Nothing the service returns, streams, logs, or keeps in a thread holds a token b
 - **FR-008**: An operator MUST be able to enter a token for a saved agent when adding it or changing it, to replace a stored token, and to remove it. A saved agent's token MUST be stored so that it cannot be read from the stored agent without the secret the operator gives the service through its configuration, the same secret that protects stored LLM API keys (feature 004, FR-020). It MUST be the same for every service instance sharing the database and MUST survive a restart.
 - **FR-009**: When that secret is not set, saving an agent with a token MUST be refused with a reason that names the missing setting; saved agents without a token, and environment agents, MUST keep working. When a stored token cannot be read with the current secret, the service MUST start, MUST list the agent as unreachable with that reason, and MUST let the operator enter the token again or remove the agent.
 - **FR-010**: Replacing or removing a saved agent's token is a change of the agent in the sense of feature 005: it is made from the values the page last read and refused when they are no longer current (005, FR-012), it takes effect for runs that start afterwards on every instance (005, FR-019), and the console asks for confirmation before a removal. It MUST NOT give up the agent's pending tasks, and by itself it MUST NOT contact the agent, so a removal is not refused because the agent's card asks for a token: the confirmation MUST say that such an agent cannot be used without one. A run in progress keeps the token it started with; a paused run that is continued afterwards starts with the token as it then is.
-- **FR-011**: A saved agent's token belongs to the place it was entered for. A change of address that changes the scheme, the host, or the port MUST discard the stored token unless the same request gives a token, whether the request comes from the console or is sent straight to the service; a change of the path alone keeps it. The confirmation for a change of address MUST say which of the two will happen. No sequence of requests MAY cause a stored token to be presented at a scheme, host, or port other than the one it was entered for.
+- **FR-011**: A saved agent's token belongs to the place it was entered for. A change of address that changes the scheme, the host, or the port MUST discard the stored token unless the same request gives a token, whether the request comes from the console or is sent straight to the service; a change of the path alone keeps it. The confirmation for a change of address MUST say which of the two will happen. A change that would discard the token, at an address whose card asks for a bearer token, MUST be refused with the reason that the agent asks for a credential and none is configured, and nothing changes (feature 005, FR-007). No sequence of requests MAY cause a stored token to be presented at a scheme, host, or port other than the one it was entered for.
 
 **When a token is sent**
 
