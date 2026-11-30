@@ -146,8 +146,7 @@ def test_the_routes_that_say_the_service_is_up_are_not_recorded(
     made = plain(captured, make_mcp_app)
     with TestClient(made.app) as client:
         assert client.get("/healthz").status_code == 200
-        # Left out by its path, whether or not this build serves it.
-        client.get("/readyz")
+        assert client.get("/readyz").status_code == 200
 
     assert requests(captured) == [] and captured.points(REQUEST_DURATION) == []
 
