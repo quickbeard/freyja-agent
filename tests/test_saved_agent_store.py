@@ -463,6 +463,28 @@ async def test_card_details_are_replaced_only_for_the_address_they_were_read_at(
     assert await store.revision() == 4
 
 
+async def test_card_details_are_replaced_only_over_those_the_writer_read(
+    store: SavedAgentStore,
+) -> None:
+    """Convergence (T109, T114): with its token's key, details read before a change of the
+    token are not kept; with what it read, a write is not made over details another write
+    put there since."""
+    agent = await an_agent(store)
+    stale = await store.replace_card(agent.id, agent.link_key, OTHER_CARD, expected=OTHER_CARD)
+    assert stale.recorded is False
+    assert (await store.get_agent(agent.id)) == agent
+    written = await store.replace_card(agent.id, agent.link_key, OTHER_CARD, expected=CARD)
+    assert (written.recorded, written.changed) == (True, True)
+    entered, _ = await store.change(agent.id, 1, token=StoredToken("sealed", "seal"))
+    before_the_token = await store.replace_card(agent.id, agent.link_key, CARD)
+    assert before_the_token.recorded is False
+    now = await store.replace_card(agent.id, entered.link_key, CARD, expected=OTHER_CARD)
+    assert (now.recorded, now.changed) == (True, True)
+    # The details kept are already those written: recorded, whatever was read (T117).
+    same = await store.replace_card(agent.id, entered.link_key, CARD, expected=OTHER_CARD)
+    assert (same.recorded, same.changed) == (True, False)
+
+
 async def test_card_details_are_kept_as_they_read_back(store: SavedAgentStore) -> None:
     given: dict[str, Any] = {**CARD, "skills": ({"id": "echo", "tags": ("a", "b")},)}
     agent = await an_agent(store, card=given)

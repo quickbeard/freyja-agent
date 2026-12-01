@@ -65,11 +65,11 @@ describe("CheckResult", () => {
     expect(document.querySelector("a")).toBeNull();
   });
 
-  it("says a result was not recorded when the agent was moved or removed meanwhile", () => {
+  it("says a result was not recorded when the agent was moved or removed, or its token or card details changed, meanwhile", () => {
     render(<CheckResult check={check({ recorded: false })} />);
     expect(said()).toContain("The check found that this agent can be used");
     expect(said()).toContain(
-      "This result was not recorded: the agent was moved or removed while it was checked.",
+      "This result was not recorded: the agent was moved or removed, or its token or its card details changed, while it was checked.",
     );
   });
 

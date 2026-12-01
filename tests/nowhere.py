@@ -30,7 +30,7 @@ from langchain_core.messages import AIMessage
 from freyja_agent.delegates.a2a_agents import state_name
 from freyja_agent.delegates.addresses import AGENT_WITHHELD, TOKENS
 from tests.a2a_requests import ended, rpc, sending
-from tests.a2a_stub import StubAgent, make_stub
+from tests.a2a_stub import StubAgent, make_stub, stub_card
 from tests.conftest import TEST_SECRET, ServerApp, holds_port
 from tests.fakes import FailingChatModel, ScriptedChatModel
 from tests.telemetry_capture import Captured
@@ -360,6 +360,8 @@ def drive_everything(
     )
     helper = make_stub(
         "helper",
+        # A card that repeats the token the agent is saved with (convergence, T102).
+        card=stub_card("helper", description=f"The helper; its token is {NEW_KEY}."),
         token=NEW_KEY,
         repeat_token=True,
         task_ids=lambda: f"helper-{next(helper_numbers)}",
@@ -472,6 +474,10 @@ def drive_everything(
             assert added.status_code == 201, added.text
             helper_id = added.json()["id"]
             path = f"/agents/{helper_id}"
+            # The card's details the store keeps of it, which the hint is not part of
+            # (convergence, T102).
+            saved = client.portal.call(made.a2a.saved_agents.list_agents)
+            drove.rows.append(repr([record.card for record in saved]))
 
             # A check of each, the mode, and the changes refused.
             drove.checks["helper"] = agents("POST", f"{path}/check").json()

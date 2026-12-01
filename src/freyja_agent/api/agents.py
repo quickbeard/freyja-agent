@@ -20,6 +20,7 @@ agent.
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Literal, TypedDict
@@ -45,7 +46,7 @@ from freyja_agent.api.schemas import (
 )
 from freyja_agent.config import NOT_PLACED, destination, is_placed
 from freyja_agent.delegates.a2a_agents import AgentCardSummary, AgentLink
-from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
+from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, TokenScrubber, scrub_about_agents
 from freyja_agent.delegates.agent_cards import CardError, CardProblem, card_details, cleaned
 from freyja_agent.delegates.agent_registry import (
     ADDRESS_IS_AN_ENVIRONMENT_AGENT,
@@ -54,7 +55,9 @@ from freyja_agent.delegates.agent_registry import (
 )
 from freyja_agent.delegates.agent_tokens import (
     TokenSecretMissingError,
+    TokenUnreadableError,
     callers_in_force,
+    decrypt_token,
     encrypt_token,
     equals_a_callers,
     token_hint,
@@ -342,10 +345,10 @@ async def _card_or_problem(
 def _stored(runtime: Runtime, token: SecretStr) -> StoredToken:
     """A token as the store keeps it, or the refusal (feature 006, FR-006, FR-009).
 
-    It is taken out of every text from now on, whatever comes of the request (FR-021). A
-    token that is a caller's in force is refused, and one with no secret to protect it.
+    A token that is a caller's in force is refused, and one with no secret to protect it.
+    Neither refusal repeats it. It joins the token scrubber once it is stored (``_scrubbed``):
+    the scrubber is never emptied, so a token refused here must not grow it (convergence).
     """
-    TOKENS.add([token.get_secret_value()], group="agents")
     if equals_a_callers(token, callers_in_force(runtime.settings)):
         raise _error(409, "token_not_allowed", A_CALLERS_CREDENTIAL)
     refused: HTTPException | None = None
@@ -356,6 +359,81 @@ def _stored(runtime: Runtime, token: SecretStr) -> StoredToken:
     except TokenSecretMissingError as exc:
         refused = _error(409, "secret_not_configured", str(exc))
     raise refused
+
+
+def _without(*tokens: SecretStr | None) -> Callable[[str], str]:
+    """What text about an agent goes through before card details are kept: every known
+    address and token, and ``tokens``, the ones a request handles, with a scrubber of its
+    own. A token joins the process's scrubber only once it is stored, and an instance that
+    has not made the agent's link does not hold the stored one, so a card that repeats
+    either never puts it in the store or an answer (Constitution IV, FR-021; convergence)."""
+    given = [token.get_secret_value() for token in tokens if token is not None]
+    if not given:
+        return scrub_about_agents
+    own = TokenScrubber()
+    own.set(given, group="agents")
+    return lambda text: own.scrub(scrub_about_agents(text))
+
+
+def _details(card: A2aCard, *tokens: SecretStr | None) -> AgentCardSummary:
+    """A card's details as they are kept, without ``tokens`` (``_without``)."""
+    return card_details(card, _without(*tokens))
+
+
+def _stored_token(runtime: Runtime, record: SavedAgentRecord) -> SecretStr | None:
+    """The agent's stored token, read only to clean card details of it, whatever the
+    change does with it; None when it has none, or it cannot be read (convergence)."""
+    if record.token_encrypted is None:
+        return None
+    try:
+        return decrypt_token(record.token_encrypted, runtime.settings.secret_key)
+    except TokenUnreadableError:
+        return None
+
+
+async def _clean_kept_card(runtime: Runtime, record: SavedAgentRecord, token: SecretStr) -> None:
+    """Write back the agent's kept card details without ``token`` when they held it.
+
+    The details are those the agent has now, read again, and are written under its key of
+    now, only over the details read; when another write lands first and this one is refused,
+    they are read and written again, so that the agent's token as it is is not kept
+    (convergence, T112, T114). A
+    failure leaves the change as it stands and is logged naming the agent alone.
+    """
+    current: SavedAgentRecord | None = record
+    try:
+        for _attempt in range(_CLEANING_ATTEMPTS):
+            if current is None:
+                return
+            kept = AgentCardSummary.from_dict(current.card)
+            clean = cleaned(kept, _without(token))
+            if clean is kept:
+                return
+            # Only over the card read: a write landing between would be lost otherwise.
+            written = await runtime.saved_agents.replace_card(
+                current.id, current.link_key, clean.to_dict(), expected=current.card
+            )
+            if written.recorded:
+                return
+            current = await runtime.saved_agents.get_agent(record.id)
+        logger.warning(
+            "Agent %s: its card details were not cleaned: changed meanwhile", record.name
+        )
+    except Exception as exc:
+        logger.warning(
+            "Agent %s: its card details were not cleaned: %s", record.name, type(exc).__name__
+        )
+
+
+# How many times the cleaning of kept details is written when changes keep landing first.
+_CLEANING_ATTEMPTS = 3
+
+
+def _scrubbed(token: SecretStr | None) -> None:
+    """Take a token that was just stored out of every text from now on (FR-021). The link
+    made with it adds it too; this holds from the moment the store has it."""
+    if token is not None:
+        TOKENS.add([token.get_secret_value()], group="agents")
 
 
 def _log_token(
@@ -462,7 +540,8 @@ async def add_agent(body: AgentCreate, request: Request) -> Agent:
         if isinstance(card, CardProblem):
             logger.info("Agent %s was not added: %s", name, card.message)
             raise _unusable(card)
-        record = await _save(runtime, body, card_details(card, scrub_about_agents), token)
+        record = await _save(runtime, body, _details(card, body.token), token)
+        _scrubbed(body.token)
     finally:
         slots.release(None)
     # A saved agent's address is kept by the scrubber for as long as the process runs.
@@ -610,7 +689,9 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
         else:
             has_token = record.token_encrypted is not None and same_place(record.url, url)
         card = await _card_at(runtime, registry, record.name, url, has_token=has_token)
-        details = card_details(card, scrub_about_agents)
+        # Of the token given, and of the stored one, whether the move keeps, discards,
+        # removes, or replaces it (convergence, T104, T108).
+        details = _details(card, body.token, _stored_token(runtime, record))
     refused: HTTPException | None = None
     changed, given_up = record, 0
     try:
@@ -635,7 +716,12 @@ async def change_agent(agent_id: AgentIdPath, body: AgentUpdate, request: Reques
     if refused is not None:
         # Raised here, not in a handler, so that no error of the store is kept behind it.
         raise refused
+    _scrubbed(body.token)
     moved = changed.address_version != record.address_version
+    if body.token is not None and not moved:
+        # A token entered without a move: the details kept from an earlier reading are
+        # cleaned of it too, so no instance lists it (convergence, T107).
+        await _clean_kept_card(runtime, changed, body.token)
     if moved:
         # A saved agent's address is kept by the scrubber for as long as the process runs.
         SCRUBBER.mark_saved(changed.url)
@@ -772,9 +858,11 @@ def _differs(before: AgentCardSummary | None, read: AgentCardSummary | None) -> 
 
 
 async def _still_there(runtime: Runtime, record: SavedAgentRecord) -> bool:
-    """Whether the saved agent is still the one that was checked: not moved, not removed."""
+    """Whether the saved agent is still the one that was checked: not moved, not removed,
+    its token not changed, and its kept card details not replaced by another write
+    (feature 006, convergence T117, T120)."""
     now = await runtime.saved_agents.get_agent(record.id)
-    return now is not None and now.ref == record.ref
+    return now is not None and now.link_key == record.link_key and now.card == record.card
 
 
 @router.post("/{agent_id}/check", response_model=AgentCheck)
@@ -829,8 +917,14 @@ async def check_agent(agent_id: AgentIdPath, request: Request) -> AgentCheck:
                 kept_details = AgentCardSummary.from_dict(record.card)
                 read = link.last_read
                 if problem is None and read is not None and _differs(kept_details, read):
+                    # Kept only while the agent has the address and the token of the link
+                    # that read it: a change of either since then keeps nothing of it
+                    # (convergence, T109).
                     kept = await runtime.saved_agents.replace_card(
-                        record.id, record.ref, read.to_dict()
+                        record.id,
+                        link.link_key or record.link_key,
+                        read.to_dict(),
+                        expected=record.card,
                     )
                     recorded, card_changed = kept.recorded, kept.changed
                 else:
@@ -857,7 +951,8 @@ async def check_agent(agent_id: AgentIdPath, request: Request) -> AgentCheck:
         (
             f"its card details were {'replaced' if card_changed else 'not replaced'}"
             if recorded
-            else "the agent was moved or removed meanwhile, so nothing was recorded"
+            else "the agent was moved or removed, or its token or its card details changed, "
+            "meanwhile, so nothing was recorded"
         ),
     )
     return AgentCheck(

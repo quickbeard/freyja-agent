@@ -359,6 +359,11 @@ class AgentLink:
         else:
             self.error = self.describe(error or "")
 
+    def note_problem(self, problem: CardProblem) -> None:
+        """Record why the agent cannot be used, as known without contacting it: a link that
+        holds no usable card, whose agent's card asks for a token it does not have."""
+        self._note(False, problem=problem)
+
     def failed_call(
         self, exc: BaseException, *, request: str, presented: bool | None = None
     ) -> CardProblem | Refusal | None:
@@ -409,12 +414,13 @@ class AgentLink:
             credential = card_credential(card)
             # What the card asks for is known from this reading, also when it cannot be used.
             self.credential = credential
-            if credential == "other":
-                return CardProblem.of("auth_required")
             if self.withheld is not None:
                 # Nothing but the card is requested of an agent whose token cannot be
-                # presented (FR-009, FR-017).
+                # presented, and that is its reason whatever the card asks for, so the
+                # operator is told to enter the token again (FR-009, FR-017).
                 return self.withheld
+            if credential == "other":
+                return CardProblem.of("auth_required")
             interceptors: list[ClientCallInterceptor] = []
             if credential == "bearer":
                 if self.token is None:

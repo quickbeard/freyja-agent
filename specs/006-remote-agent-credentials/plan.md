@@ -623,3 +623,85 @@ Each fix's test was shown failing without the fix.
 2. **Who wrote what.** Two agents of this session wrote T080 and T081, and T082, on files of their own.
 3. **T090** drops `freyja_test_remote` once this request is merged, and is left until then.
 4. **T045**, request 2's review, which plan.md records, was left unchecked in `tasks.md` by request 2 and is marked here.
+
+## Convergence (2026-12-01)
+
+`/speckit-converge` ran after request 5, then `/speckit-implement`, in a loop until only low gaps remained. Each pass was made by readers that had not written the code, given the artifacts and the code and not the conclusions, and each finding was checked against the code before it became a task.
+
+**Pass 1** (two readers, by area) checked:
+- 30 requirements, 15 success criteria, 41 scenarios of the four stories, and 14 edge cases;
+- 16 plan decisions;
+- the six principles.
+
+It appended Phase 8, T092 to T101:
+
+| Task | Severity | Gap | Built |
+|---|---|---|---|
+| T092 | High | A host with an underscore, which `FREYJA_A2A_AGENT_HOSTS` accepts, was not a host to the scrubber, so its address stayed whole. | `_` is a host character, at every boundary. |
+| T093 | High | A saved agent whose token was removed was listed as `not_tried` with no reason, not as unreachable (US3-AC7). | Listed unreachable with `credential_missing` at once, with nothing read. |
+| T094 | Medium | Every token sent to the routes joined the process's scrubber before any refusal; refused requests grew it without bound. | A token joins it once stored. |
+| T095 | Low | A port in other digits than ASCII's was taken, and brackets around a name were dropped. | ASCII digits, and brackets for IPv6 alone. |
+| T096 | Low | A stored token that cannot be read gave `auth_required` when the card asks for another kind. | The token's reason first. |
+| T097 | Low | Three sentences of `.env.example` and `docs/agents.md`. | Corrected. |
+| T098 to T101 | Low | FR-028's list of exceptions; SC-008's tests over other kinds of run; `keep_name` in a library's lines; a call under way presenting after a check. | Left open: a spec decision for the owner, or a departure this plan records. |
+
+**Pass 2** found a regression of T094 (Phase 9). The token entered with an add or a move was no longer in the scrubber when the card's details were made, so a card that repeats it put it in the store in clear, and `GET /agents` returned it for an agent not in use.
+- T102 (critical) cleans the details of the token being stored, with a scrubber of the request's own, and the token proof now searches the stored details.
+- T103 adds T093's warning.
+
+**Passes 3 and 4** found the same kind of gap on three more paths (Phases 10 and 11):
+- a path-only move on an instance that had not made the agent's link (T104);
+- a token entered by a change alone, which left the card kept from before uncleaned (T107);
+- a move that removes or replaces the token, which left the new card holding the old one (T108).
+
+Each was narrow: a card has to repeat the agent's own token, and two instances are needed for all but T107. Each still broke principle IV as written.
+
+The rule that stands: every time card details are written, they are cleaned of every token the request handles and of the stored one, decrypted for the purpose; a token entered without a move cleans the details already kept (`_without`, `_details`, `_stored_token`, `_clean_kept_card` in `api/agents.py`).
+
+T105 records this: an address glued to a longer name by an underscore, as in `conn_agents.example.com:8443`, is now kept as that longer name, as one glued by a hyphen always was. FR-023 removes a host only where it stands as a whole name. T106, a not-in-use agent in the token proof, is left open as low: T107's test reads the listing of an instance that holds no token.
+
+**Pass 5** found three more (Phase 12):
+- **T109 (critical).** A check that overlapped a token change wrote what it read with the old link, matched by `ref` alone, which leaves the token's version out. `replace_card` now takes a `link_key` and keeps nothing once the token changed. A two-part `ref` is still accepted, from a build of before.
+- **T110 (high).** A long token repeated in a card's text could leave its start in the kept 2,000 characters: each token cleaned away shortened the text and brought in what the first cut split. `card_details` now drops the cleaned head's last margin, and cleans a longer head when too little is left, up to the whole text.
+- **T111 (medium, if a build of before ever ran).** A start cleans each saved agent's kept details of its own stored token, for an agent not in use too.
+
+**Pass 6** found two more (Phase 13):
+- **T112 (critical).** A regression of T109: a change's cleaning, written under its key, was refused when another change of the token landed first, and its token stayed kept. It is now read and written again of the agent as it is.
+- **T113.** The contract, `docs/agents.md`, the console's sentence, and the check's log line now say that a check keeps nothing when the token changed too.
+
+What pass 6 rated low and is recorded here:
+- **T110 changes two pathological texts with the feature off.** A text over 14,288 characters that cleaning shortens a lot, such as a long local address repeated, or a run of NULs, now keeps more and may be marked not cut, where `main` kept less. These are corrections, outside FR-028's list.
+- **A test's name.** `test_a_very_long_text_is_cut_without_being_cleaned_whole` now pins a head of twice the first length for its text.
+
+Each fix's test was shown failing without it. The scrubber's own tests are T092's: the address proof's new part passes without the fix, since the host's removal already covers that path.
+
+**Existing tests changed by the convergence:**
+- `test_agent_cards.py`: the head length cleaned (T110).
+- `test_agents_check.py`: the check's log line (T113), and the two stored-token codes left out of the codes a card gives.
+- `web/__tests__/components/agents/check-result.test.tsx`: the sentence (T113).
+
+**Pass 7** found a regression of T112 (Phase 14). Its retry could write details read before another cleaning over that cleaning, putting the agent's current token back. Fixing each interleaving as it was found had not converged, so the cause was fixed instead:
+- **T114 (critical).** Every write of card details that is made from an earlier reading is a compare-and-set: `replace_card` takes the details the writer read (`expected`), and writes only when the kept ones are still those, compared under the row's lock in Postgres. A change's cleaning reads and writes again until it lands or changes keep landing (three attempts, then a warning). A check's write keeps nothing over a cleaning made since.
+- **T115, what FR-021 covers here.** The agent's token as it is. A token that was replaced is cleaned where an instance still knows it: in the request that replaces it, and in the process that stored it. An instance that never held it, or a process started after it was replaced, cannot recognize it, so a check made there can keep it again from a card that still repeats it. No code can close that without keeping replaced tokens, which principle IV argues against. T112's "neither token" holds for the requests that handle both, not over a restart.
+- **T116.** The comments on `recorded` in `api/schemas.py` and `web/lib/agents.ts` now say that a token changed too.
+
+**Pass 8** found T114 closing the race class for the agent's token as it is, and nothing critical or high. It found one medium and three low gaps (Phase 15):
+- **T117 (medium).** `recorded` disagreed with its contract both ways. A check whose reading equalled the kept details answered false once another write had put those same details there, and a check answered true when only the token changed meanwhile.
+  - Both stores now answer recorded when the kept details already equal those written, before comparing what the writer read.
+  - The check compares `link_key`.
+  - The contract, the docs, the console's sentence, the comments, and the log line say that a check keeps nothing when the agent was moved or removed, or its token or its card details changed, meanwhile.
+- **T118.** The start's cleaning passes what it read, as every other such write does.
+- **T119.** `_clean_kept_card`'s docstring says the agent's token as it is. Recorded with T115's limit: an instance that cannot read the stored token, under another `FREYJA_SECRET_KEY` during a rollover, cannot clean card details of it either.
+- **Recorded, low.** A change's cleaning gives up after three lost races, with a warning, and the next start's cleaning removes the token.
+
+**Pass 9** found T117 to T119 holding, and the reordering in `replace_card` reopening no race T114 closed. Nothing critical or high remains. One borderline medium gap was fixed (Phase 16):
+- **T120.** A check that writes nothing compared only the agent's key to say whether it still stood, so it answered recorded after another instance's check replaced the details meanwhile. It compares the kept details too.
+- The comment on `CardRecorded.recorded`, and the name of the console's test, now say that the token or the card details changed.
+- **Recorded, low.** No test fails if the start's cleaning stops passing what it read. T114's store test covers the compare itself.
+
+**Where the loop stopped.** Only low gaps remain:
+- T098 to T101 and T106, each open in `tasks.md` and named above;
+- the low notes of passes 6 to 9;
+- T115's limit, and T119's.
+
+**T090** dropped `freyja_test_remote`, after request 5 was merged and the convergence's Postgres tests had run, and `freyja_test_tokens`, made for an agent of request 4.

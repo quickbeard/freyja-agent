@@ -84,6 +84,13 @@ def test_settings_read_before_are_read_again_the_same() -> None:
         pytest.param("2130706433:80", id="loopback-as-a-number"),
         pytest.param("0:80", id="unspecified-shorthand"),
         pytest.param("agents.localhost:80", id="a-name-under-localhost"),
+        # A port in digits other than ASCII's, and a name or an IPv4 address in brackets,
+        # which only an IPv6 address takes (convergence, T095).
+        pytest.param("secret-host.example:\u0668\u0664\u0664\u0663", id="port-in-other-digits"),
+        pytest.param("secret-host.example:\u00b2", id="port-superscript"),
+        pytest.param("[secret-host.example]:80", id="name-in-brackets"),
+        pytest.param("[10.9.8.7]:80", id="v4-in-brackets"),
+        pytest.param("[secret-host.example:80", id="one-bracket"),
     ],
 )
 def test_an_entry_that_breaks_the_rule_is_refused_naming_the_setting_not_the_entry(

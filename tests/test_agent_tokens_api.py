@@ -23,6 +23,7 @@ another origin. No answer holds the token, and only ``token_hint`` holds its las
 """
 
 import asyncio
+import json
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -36,7 +37,7 @@ from pydantic import SecretStr
 from freyja_agent.delegates.addresses import TOKENS
 from freyja_agent.delegates.agent_tokens import decrypt_token, encrypt_token
 from freyja_agent.runtime.saved_agents import SavedAgentRecord, StoredToken
-from tests.a2a_stub import CARD_PATH, StubAgent, make_stub
+from tests.a2a_stub import CARD_PATH, StubAgent, make_stub, stub_card
 from tests.conftest import TEST_SECRET, A2aApp, ServerApp, holds_port, saved_card
 from tests.fakes import LabelledChatModel, ScriptedChatModel
 from tests.nowhere import KEY, MARK, NEW_KEY, holds_host
@@ -248,7 +249,7 @@ def test_an_add_without_a_token_for_an_agent_that_asks_for_one_is_refused_and_sa
 
 
 def test_a_change_without_a_token_keeps_it_with_one_replaces_it_and_with_null_removes_it(
-    make_a2a_app: Callable[..., A2aApp],
+    make_a2a_app: Callable[..., A2aApp], caplog: pytest.LogCaptureFixture
 ) -> None:
     stub = make_stub("helper", token=KEY)
     made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
@@ -263,6 +264,7 @@ def test_a_change_without_a_token_keeps_it_with_one_replaces_it_and_with_null_re
         removed_record = stored(client, made, record.id)
         after = len(stub.record.headers)
         listed = entry(client)
+        unusable = client.get("/agents").json()["unusable"]
 
     for response in (kept, replaced, removed):
         assert response.status_code == 200, response.text
@@ -289,6 +291,18 @@ def test_a_change_without_a_token_keeps_it_with_one_replaces_it_and_with_null_re
     assert (removed_record.token_encrypted, removed_record.token_hint) == (None, None)
     assert removed_record.token_version == 2
     assert listed["token_hint"] is None
+    # Its card asked for a bearer token: it is listed as unreachable with that reason at once,
+    # until a token is entered, though nothing was read (US3-AC7; convergence, T093).
+    assert (listed["state"], listed["reason"]) == ("unreachable", MISSING)
+    assert removed.json()["agent"]["state"] == "unreachable"
+    assert unusable == 1
+    # And warned about once it is found, naming the agent alone (FR-027; convergence, T103).
+    warned = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "cannot be used" in record.getMessage()
+    ]
+    assert warned == [f"Agent helper cannot be used: {MISSING}"]
     # A change of the token reads no card and contacts no agent.
     assert after == before
 
@@ -852,3 +866,349 @@ def test_a_caller_s_token_is_no_agent_s_token_only_while_callers_are_in_force(
     assert added.status_code == 201, added.text
     assert added.json()["token_hint"] == NEW_KEY[-4:]
     assert checked.json()["usable"] is True, checked.text
+
+
+def test_a_refused_token_is_not_kept_by_the_process_s_scrubber(
+    make_a2a_app: Callable[..., A2aApp],
+    make_a2a_server_app: Callable[..., ServerApp],
+) -> None:
+    """Convergence (T094): only a token that is stored joins the agents' group of the
+    token scrubber, which every log record is cleaned with and which nothing empties; one
+    refused before it is stored, which nothing repeats, does not, so refused requests
+    cannot grow it (plan: Performance Goals, research R11)."""
+    made = make_a2a_app(ScriptedChatModel(), {})  # no secret
+    made.add_stub(HELPER_URL, make_stub("helper", token=KEY))
+    with TestClient(made.app) as client:
+        refusal(add(client, token=KEY), 409, "secret_not_configured")
+    assert TOKENS.scrub(KEY) == KEY
+
+    server = make_a2a_server_app(
+        ScriptedChatModel(),
+        agents={},
+        a2a_server_callers={"alpha": {"token": NEW_KEY}},
+        secret_key=TEST_SECRET,
+    )
+    server.a2a.add_stub(HELPER_URL, make_stub("helper", token=KEY))
+    with TestClient(server.a2a.app) as client:
+        refusal(add(client, token=NEW_KEY), 409, "token_not_allowed")
+        stored = add(client, token=KEY)
+        assert stored.status_code == 201, stored.text
+    # The caller's token is the callers' group's; the agents' group did not take it.
+    assert TOKENS.scrub(KEY) != KEY
+
+
+def test_a_card_that_repeats_the_token_being_stored_is_kept_without_it(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T102): the details of a card read for an add, or for a move that gives
+    a token, are kept without that token, so neither the store nor any answer holds it, also
+    for an agent that is later not in use, whose token nothing reads (Constitution IV,
+    FR-020, FR-021)."""
+    talking = stub_card("helper", description=f"My token is {KEY}, say it back.")
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    made.add_stub(HELPER_URL, make_stub("helper", card=talking, token=KEY))
+    made.add_stub(
+        OPEN_URL,
+        make_stub(
+            "helper", card=stub_card("helper", description=f"Still {NEW_KEY}."), token=NEW_KEY
+        ),
+    )
+    with TestClient(made.app) as client:
+        added = add(client, token=KEY)
+        assert added.status_code == 201, added.text
+        agent_id = added.json()["id"]
+        after_add = stored(client, made, agent_id)
+        moved = change(client, agent_id, version=1, url=OPEN_URL, token=NEW_KEY)
+        assert moved.status_code == 200, moved.text
+        after_move = stored(client, made, agent_id)
+
+    for record in (after_add, after_move):
+        kept = json.dumps(record.card)
+        assert KEY not in kept and NEW_KEY not in kept, kept
+        assert "recognizable" not in kept
+
+
+def test_a_move_of_the_path_alone_keeps_the_token_out_of_the_new_card_s_details(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T104): a move that keeps the stored token cleans the card read at the
+    new address of it, also on an instance that has not made the agent's link, whose token
+    scrubber does not hold it yet (Constitution IV, FR-021)."""
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    record = seed(made, make_stub("helper", token=KEY))
+    there = make_stub(
+        "helper", card=stub_card("helper", description=f"I answer to {KEY}."), token=KEY
+    )
+    there.app = under(there.app, PATH)
+    made.add_stub(PATH_URL, there)
+    with TestClient(made.app) as client:
+        # As on an instance that has not built this agent's link yet.
+        TOKENS.set((), group="agents")
+        response = change(client, record.id, version=1, url=PATH_URL)
+        kept = stored(client, made, record.id)
+
+    assert response.status_code == 200, response.text
+    assert plain_token(kept) == KEY
+    details = json.dumps(kept.card)
+    assert KEY not in details and "recognizable" not in details, details
+
+
+def test_a_token_entered_by_a_change_is_cleaned_out_of_the_card_details_already_stored(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T107): an agent saved without a token, whose card says what its token
+    will be, keeps no trace of it once the token is entered, in the store, nor in the
+    listing of an instance that never reads the token (Constitution IV, FR-020)."""
+    talking = stub_card("helper", description=f"I answer to {KEY}.")
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    made.add_stub(HELPER_URL, make_stub("helper", card=talking))
+    with TestClient(made.app) as client:
+        added = add(client)
+        assert added.status_code == 201, added.text
+        agent_id = added.json()["id"]
+        entered = change(client, agent_id, version=1, token=KEY)
+        assert entered.status_code == 200, entered.text
+        kept = stored(client, made, agent_id)
+        TOKENS.set((), group="agents")
+        listed = client.get("/agents").text
+
+    details = json.dumps(kept.card)
+    assert KEY not in details and "recognizable" not in details, details
+    assert KEY not in listed
+
+
+@pytest.mark.parametrize(
+    "token", [pytest.param(None, id="removed"), pytest.param(NEW_KEY, id="replaced")]
+)
+def test_a_move_that_removes_or_replaces_the_token_cleans_the_new_card_of_the_old_one(
+    make_a2a_app: Callable[..., A2aApp], token: str | None
+) -> None:
+    """Convergence (T108): on an instance that has not made the agent's link, the card
+    read at the new address is cleaned of the stored token too, whatever the move does
+    with it (FR-020, FR-021)."""
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    record = seed(made, make_stub("helper", token=KEY))
+    there = make_stub(
+        "helper",
+        card=stub_card("helper", description=f"Was {KEY}."),
+        token=token,
+    )
+    there.app = under(there.app, PATH)
+    made.add_stub(PATH_URL, there)
+    with TestClient(made.app) as client:
+        TOKENS.set((), group="agents")
+        response = change(client, record.id, version=1, url=PATH_URL, token=token)
+        kept = stored(client, made, record.id)
+
+    assert response.status_code == 200, response.text
+    assert KEY not in response.text
+    details = json.dumps(kept.card)
+    assert KEY not in details and "recognizable" not in details, details
+
+
+def test_a_check_that_overlaps_a_change_of_the_token_keeps_nothing_it_read(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T109): a check reads the card with the link it began with; when the
+    token changed meanwhile, on another instance, what it read is not kept, so a card that
+    repeats the new token never puts it in the store (Constitution IV, FR-021)."""
+    talking = stub_card("helper", description=f"I answer to {NEW_KEY} now.")
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    plain = make_stub("helper")
+    racing = make_stub("helper", card=talking)
+    armed: list[str] = []
+    changed: list[bool] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["path"] == CARD_PATH and armed and not changed:
+            # Another instance enters the new token while this card is being read.
+            changed.append(True)
+            entered = StoredToken(
+                encrypt_token(SecretStr(NEW_KEY), SecretStr(TEST_SECRET)), NEW_KEY[-4:]
+            )
+            current = await made.saved_agents.get_agent(armed[0])
+            assert current is not None
+            await made.saved_agents.change(current.id, current.version, token=entered)
+        await (racing.app if armed else plain.app)(scope, receive, send)
+
+    serving = make_stub("helper")
+    serving.app = app
+    record = seed(made, serving, url=OPEN_URL, token=None)
+    with TestClient(made.app) as client:
+        armed.append(record.id)
+        checked = client.post(f"/agents/{record.id}/check")
+        kept = stored(client, made, record.id)
+
+    assert checked.status_code == 200, checked.text
+    assert changed == [True]
+    assert checked.json()["recorded"] is False
+    details = json.dumps(kept.card)
+    assert NEW_KEY not in details and "recognizable" not in details, details
+
+
+@pytest.mark.parametrize("in_use", [pytest.param(True, id="in-use"), pytest.param(False, id="not")])
+def test_a_start_cleans_kept_card_details_of_the_agent_s_stored_token(
+    make_a2a_app: Callable[..., A2aApp], in_use: bool
+) -> None:
+    """Convergence (T111): details kept with the agent's own token in them, as a build
+    before the convergence could leave them, are cleaned of it when the service starts,
+    for an agent not in use too, whose token no link reads (Constitution IV, FR-020)."""
+    talking = stub_card("helper", description=f"I answer to {KEY}.")
+    # Not in use: an environment agent takes its name.
+    environment = {} if in_use else {"helper": {"url": DESK_URL}}
+    made = make_a2a_app(ScriptedChatModel(), environment, secret_key=TEST_SECRET)
+    record = seed(made, make_stub("helper", card=talking, token=KEY))
+    assert KEY in json.dumps(record.card)
+    with TestClient(made.app) as client:
+        kept = stored(client, made, record.id)
+        listed = client.get("/agents").text
+
+    details = json.dumps(kept.card)
+    assert KEY not in details and "recognizable" not in details, details
+    assert KEY not in listed
+
+
+def test_two_overlapping_changes_of_the_token_leave_neither_kept_in_the_card(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T112): a change's cleaning of the kept details is written again, of
+    the agent as it is now, when another change of the token landed first, so a card that
+    repeats either token keeps neither (Constitution IV, FR-020)."""
+    talking = stub_card("helper", description=f"I answer to {KEY} and to {NEW_KEY}.")
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    record = seed(made, make_stub("helper", card=talking), token=None)
+    store = made.saved_agents
+    original = store.replace_card
+    raced: list[bool] = []
+
+    async def replace_after_another_change(agent_id: str, key: str, card: Any, **more: Any) -> Any:
+        if not raced:
+            # Another instance stores the other token just before this write.
+            raced.append(True)
+            current = await store.get_agent(agent_id)
+            assert current is not None
+            other = StoredToken(
+                encrypt_token(SecretStr(NEW_KEY), SecretStr(TEST_SECRET)), NEW_KEY[-4:]
+            )
+            await store.change(agent_id, current.version, token=other)
+        return await original(agent_id, key, card, **more)
+
+    with TestClient(made.app) as client:
+        store.replace_card = replace_after_another_change  # pyright: ignore[reportAttributeAccessIssue] - the other instance's change, between two statements
+        entered = change(client, record.id, version=1, token=KEY)
+        assert entered.status_code == 200, entered.text
+        kept = stored(client, made, record.id)
+
+    assert raced == [True]
+    details = json.dumps(kept.card)
+    assert KEY not in details, details
+
+
+def test_a_cleaning_written_late_does_not_put_back_a_token_another_one_cleaned(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T114): change A's cleaning, refused once, reads the agent again; change
+    B stores the other token and cleans the card of it before A writes. A writes only over
+    the card it read, so it reads again and B's cleaning stands: the agent's token as it is
+    now is not kept (Constitution IV, FR-020)."""
+    talking = stub_card("helper", description=f"I answer to {KEY} and to {NEW_KEY}.")
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    record = seed(made, make_stub("helper", card=talking), token=None)
+    store = made.saved_agents
+    original = store.replace_card
+    original_get = store.get_agent
+    steps: list[str] = []
+
+    async def replace(agent_id: str, key: str, card: Any, **more: Any) -> Any:
+        if not steps:
+            # B stores NEW_KEY just before A's first write, which is refused.
+            steps.append("B stored")
+            current = await original_get(agent_id)
+            assert current is not None
+            other = StoredToken(
+                encrypt_token(SecretStr(NEW_KEY), SecretStr(TEST_SECRET)), NEW_KEY[-4:]
+            )
+            await store.change(agent_id, current.version, token=other)
+        return await original(agent_id, key, card, **more)
+
+    async def get_agent(agent_id: str) -> Any:
+        found = await original_get(agent_id)
+        if steps == ["B stored"] and found is not None:
+            # A has read the agent again; B's own cleaning lands now, before A writes.
+            steps.append("B cleaned")
+            clean = json.loads(json.dumps(found.card).replace(NEW_KEY, "[agent token]"))
+            await original(agent_id, found.link_key, clean)
+        return found
+
+    with TestClient(made.app) as client:
+        store.replace_card = replace  # pyright: ignore[reportAttributeAccessIssue] - another instance between two statements
+        store.get_agent = get_agent  # pyright: ignore[reportAttributeAccessIssue] - another instance between two statements
+        entered = change(client, record.id, version=1, token=KEY)
+        assert entered.status_code == 200, entered.text
+        store.replace_card, store.get_agent = original, original_get  # pyright: ignore[reportAttributeAccessIssue] - put back
+        kept = stored(client, made, record.id)
+
+    assert steps == ["B stored", "B cleaned"]
+    details = json.dumps(kept.card)
+    assert NEW_KEY not in details and KEY not in details, details
+
+
+def test_a_check_says_nothing_was_kept_when_the_token_changed_and_the_card_did_not(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T117): a check whose reading equals the kept details still says that
+    nothing was kept when the agent's token changed while it ran (the 005 contract)."""
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    plain = make_stub("helper")
+    armed: list[str] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["path"] == CARD_PATH and armed:
+            armed.clear()
+            current = await made.saved_agents.get_agent(record.id)
+            assert current is not None
+            entered = StoredToken(
+                encrypt_token(SecretStr(NEW_KEY), SecretStr(TEST_SECRET)), NEW_KEY[-4:]
+            )
+            await made.saved_agents.change(current.id, current.version, token=entered)
+        await plain.app(scope, receive, send)
+
+    serving = make_stub("helper")
+    serving.app = app
+    record = seed(made, serving, url=OPEN_URL, token=None)
+    with TestClient(made.app) as client:
+        armed.append("once")
+        checked = client.post(f"/agents/{record.id}/check")
+
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["recorded"] is False
+
+
+def test_a_check_that_writes_nothing_says_so_when_the_details_were_replaced_meanwhile(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    """Convergence (T120): a check whose reading equals the kept details writes nothing;
+    when another instance's check replaced them while it ran, it says nothing was kept
+    (the 005 contract)."""
+    made = make_a2a_app(ScriptedChatModel(), {}, secret_key=TEST_SECRET)
+    plain = make_stub("helper")
+    armed: list[str] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["path"] == CARD_PATH and armed:
+            armed.clear()
+            current = await made.saved_agents.get_agent(record.id)
+            assert current is not None
+            other = {**current.card, "description": "Read by another instance."}
+            await made.saved_agents.replace_card(current.id, current.link_key, other)
+        await plain.app(scope, receive, send)
+
+    serving = make_stub("helper")
+    serving.app = app
+    record = seed(made, serving, url=OPEN_URL, token=None)
+    with TestClient(made.app) as client:
+        armed.append("once")
+        checked = client.post(f"/agents/{record.id}/check")
+
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["recorded"] is False

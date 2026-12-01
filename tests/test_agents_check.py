@@ -532,7 +532,10 @@ def test_a_check_of_an_agent_that_was_moved_or_removed_meanwhile_is_not_recorded
         assert kept.url == OTHER_URL
     assert any(
         line.startswith(f"Agent checked: helper ({record.id}): ")
-        and line.endswith("the agent was moved or removed meanwhile, so nothing was recorded")
+        and line.endswith(
+            "the agent was moved or removed, or its token or its card details changed, "
+            "meanwhile, so nothing was recorded"
+        )
         for line in lines(caplog)
     )
 

@@ -713,7 +713,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - Trivy over the source;
   - the service's image built with `--network host` and scanned. In the image, check that `ssl.create_default_context()` loads the image's authorities.
 - [X] T089 [P] Record in plan.md what was built differently from the plan, with the reason.
-- [ ] T090 Drop `freyja_test_remote` (`docker exec freyja-agent-postgres-1 dropdb -p 5434 -U freyja freyja_test_remote`) once the last request is merged.
+- [X] T090 Drop `freyja_test_remote` (`docker exec freyja-agent-postgres-1 dropdb -p 5434 -U freyja freyja_test_remote`) once the last request is merged.
 - [X] T091 Write the release note the plan's Rollout asks for, in the request's description:
   - every instance runs this version before the first remote agent or token is saved;
   - every `https` agent is verified against the machine's trust store.
@@ -794,3 +794,59 @@ T064 web/__tests__/lib/agents.test.ts, web/__tests__/components/agents/*.test.ts
 
 - Request 3 adds the refusals, request 4 the console, and request 5 the full proofs and the documents.
 - Each request is usable alone, and none leaves a path open that the next one closes. The check, host removal, token cleaning, and the proofs of each come in the same request as what they protect.
+
+## Phase 8: Convergence
+
+- [X] T092 Treat `_` as a host character in `src/freyja_agent/delegates/addresses.py` (`_HOST`, `_HOST_AND_PORT`, and the bare-host boundaries), since `HOST_NAME` accepts it in an agent host, so that an address or a remote host with an underscore is removed like any other; add such a host to `tests/test_addresses.py` and to the address proof per FR-023 (partial)
+- [X] T093 List a saved agent whose token was removed, and whose card asked for a bearer token at its last reading, as unreachable with `credential_missing` at once, without contacting it, in `src/freyja_agent/delegates/agent_registry.py` and `src/freyja_agent/api/agents.py`, with a test of the listed state, the warning, and `unusable` per US3-AC7 (partial)
+- [X] T094 Add a token received by the Agents routes to the agents' group of `TOKENS` only once it is stored, not before a refusal, in `src/freyja_agent/api/agents.py`, with a test that refused requests add nothing per plan: Performance Goals and research R11 (contradicts)
+- [X] T095 Accept only ASCII digits for an agent host's port, refuse brackets around anything but an IPv6 address, and give `_AGENT_HOSTS_RULE` for every refused entry in `src/freyja_agent/config.py`, with tests in `tests/test_agent_hosts.py` per FR-001 (partial)
+- [X] T096 Give a saved agent's withheld token as the reason before `auth_required` in `AgentLink._card_and_client` (`src/freyja_agent/delegates/a2a_agents.py`), with a test per FR-009 and research R8 (partial)
+- [X] T097 Correct the `FREYJA_A2A_AGENTS` comment in `.env.example`, and in `docs/agents.md` the sentence on moving a saved agent and the one giving `card_needs_credential` and `certificate` for agents elsewhere only, per FR-001 and plan: documents (partial)
+- [ ] T098 Bring FR-028 and SC-002 into line with FR-017's refusal of an undeclared credential by a local agent (plan, Request 3, item 9), as a spec change the owner decides per FR-028 (contradicts)
+- [ ] T099 Run the approval and mode tests for the subagent, a background run, a console run, and a caller's thread with a remote agent beside a local one, or record that SC-008 holds by construction, per SC-008 (partial)
+- [ ] T100 Limit `keep_name`'s exception to the text the service words itself, or bring FR-023 into line with it (plan, Request 1, item 3), per FR-023 (partial)
+- [ ] T101 Stop a call under way from presenting the token once a reading finds the card asks for none, or record a spec change that accepts it (plan, Request 2, review finding 4), per FR-013 and FR-015 (contradicts)
+
+## Phase 9: Convergence
+
+- [X] T102 CRITICAL: Remove the token being stored from a card's details before they are saved, on an add and on a move that gives a token, without adding a token that is refused to `TOKENS`, in `src/freyja_agent/api/agents.py`; have the token proof search the saved agents' stored card details and a saved agent's list entry while it is not in use, per Constitution IV, FR-020, FR-021 (contradicts)
+- [X] T103 Log the FR-027 warning naming the agent alone when a removed token leaves a saved agent unusable, and assert it in T093's test, per FR-027 (partial)
+
+## Phase 10: Convergence
+
+- [X] T104 CRITICAL: On a move that keeps the stored token (the path alone changes and no token is given), clean the details of the card read at the new address of that token too, decrypted for the purpose, so an instance that has not yet made the agent's link does not store it in clear, in `src/freyja_agent/api/agents.py`, with a test of such a move on an instance that has not seen the token, per Constitution IV, FR-020, FR-021 (partial)
+- [X] T105 Note in plan.md that an address glued to a longer name by an underscore is now kept as another name, as one glued by a hyphen was, per FR-023 (partial)
+- [ ] T106 Add a saved agent that is not in use, whose card repeats its token, to the token proof, per T102 (partial)
+
+## Phase 11: Convergence
+
+- [X] T107 CRITICAL: On a change that gives a token without a move, clean the card details already stored of that token and write them back, in `src/freyja_agent/api/agents.py`, with a test that the store and a fresh instance's listing of the agent hold no token, per Constitution IV, FR-020, FR-021 (contradicts)
+- [X] T108 On every move, clean the new card's details of the stored token too, whether the move keeps, discards, removes, or replaces it, on an instance that has not made the agent's link, in `src/freyja_agent/api/agents.py`, with tests of a move that removes and one that replaces the token, per FR-020, FR-021 (partial)
+
+## Phase 12: Convergence
+
+- [X] T109 CRITICAL: Match a check's write of card details, and the cleaning a token change writes back, to the agent's `link_key`, so neither is kept once the token changed since it began, in `src/freyja_agent/runtime/saved_agents.py` (both stores) and `src/freyja_agent/api/agents.py`, with a test that races a check against a token change, per Constitution IV, FR-020, FR-021 (contradicts)
+- [X] T110 After cleaning a text that was cut before cleaning, drop what a cleaning may have pulled into the kept part, in `card_details` (`src/freyja_agent/delegates/agent_cards.py`), with a test of a card that repeats a 4,096-character token, per FR-021 (partial)
+- [X] T111 At start, clean the kept card details of every saved agent with a readable stored token of that token, for an agent not in use too, in `src/freyja_agent/delegates/agent_registry.py`, with a test, per Constitution IV, FR-020 (partial)
+
+## Phase 13: Convergence
+
+- [X] T112 CRITICAL: In `_clean_kept_card`, clean the agent's current card details of the request's token, read again, and write them under its current `link_key`, again when the write is refused, so overlapping changes of the token leave neither token kept, in `src/freyja_agent/api/agents.py`, with a test of two overlapping changes, per Constitution IV, FR-020 (contradicts)
+- [X] T113 Say that a check keeps nothing when the agent was moved or removed, or its token changed, in `specs/005-web-delegate-agents/contracts/openapi.yaml`, `docs/agents.md`, `web/components/agents/check-result.tsx` with its test, and the check's log line in `src/freyja_agent/api/agents.py`, per the 005 contract (partial)
+
+## Phase 14: Convergence
+
+- [X] T114 CRITICAL: Write card details only when the kept ones are still those that were read (`expected`), in `replace_card` of both stores (`src/freyja_agent/runtime/saved_agents.py`, under the row's lock in Postgres), and pass it from `_clean_kept_card` and the check in `src/freyja_agent/api/agents.py`, so that no write puts back a token another one cleaned, with a test of the interleaving that kept the current token, per Constitution IV, FR-020 (contradicts)
+- [X] T115 Record in plan.md that FR-021 covers the agent's token as it is: a token replaced, which an instance never held, is cleaned where it is known and not after a restart; correct T112's "neither token" there, per FR-021 (partial)
+- [X] T116 Say that a check keeps nothing when the token changed in the comments on `recorded` in `src/freyja_agent/api/schemas.py` and `web/lib/agents.ts`, per T113 (partial)
+
+## Phase 15: Convergence
+
+- [X] T117 Answer `recorded` when the kept details already equal those written, before comparing `expected`, in both stores; compare `link_key` in the check's `_still_there`; and say that a check keeps nothing when the agent's details were replaced meanwhile too, in the 005 contract, `docs/agents.md`, `web/components/agents/check-result.tsx` with its test, and the comments on `recorded`, with tests, per the 005 contract (partial)
+- [X] T118 Pass `expected` from the start's cleaning of kept details in `src/freyja_agent/delegates/agent_registry.py`, per T114 (partial)
+- [X] T119 Say "the agent's token as it is" in `_clean_kept_card`'s docstring, and record with T115's limit that an instance that cannot read the stored token cannot clean it either, per FR-021 (partial)
+
+## Phase 16: Convergence
+
+- [X] T120 Compare the kept card details too in the check's `_still_there` (`src/freyja_agent/api/agents.py`), so a check that writes nothing says nothing was kept when another write replaced them meanwhile, with a test; reword the comment on `CardRecorded.recorded` and the name of the console's test, per the 005 contract and T117 (partial)
