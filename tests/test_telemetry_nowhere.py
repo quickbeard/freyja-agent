@@ -24,7 +24,7 @@ span, metric, or attribute is added to ``ALLOWED``, or the test fails.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -33,11 +33,14 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from opentelemetry.trace import SpanKind
 
+from freyja_agent.delegates.addresses import TOKENS
 from freyja_agent.runtime import telemetry as names
 from freyja_agent.runtime.waiting import read_waiting
 from tests.a2a_requests import at_rest, rpc, sending
+from tests.a2a_stub import CARD_PATH as A2A_CARD_PATH
+from tests.a2a_stub import make_stub as make_a2a_stub
 from tests.asgi_stream import StreamingASGITransport
-from tests.conftest import ServerApp
+from tests.conftest import A2aApp, ServerApp
 from tests.fakes import FailingChatModel
 from tests.mcp_stub import make_stub
 from tests.nowhere import no_address, no_host, no_key
@@ -349,3 +352,103 @@ def test_every_attribute_is_one_the_proof_knows_and_holds_a_name(
     # The run ids are the ones the streams named.
     recorded = {value for _where, key, value in found if key == names.RUN_ID}
     assert set(seen["run_ids"]) <= recorded
+
+
+# Feature 006, T082: a failed run whose error came from a refused token. The agent is on a
+# remote host the deployment lists; its stand-in asks for ``KEY`` while Freyja presents
+# ``CALLER_KEY`` as the agent's token, so the hand-off is refused, and the model then fails
+# with an error that repeats that token, the agent's address, and its host. No span and no
+# metric holds either token, the address, or the host, and every attribute stays a name.
+REFUSING_HOST = "refusing-agents.example"
+REFUSING_PORT = 9748
+REFUSING_URL = f"https://{REFUSING_HOST}:{REFUSING_PORT}"
+
+
+@pytest.fixture
+def no_agent_tokens() -> Iterator[None]:
+    """The registry adds an environment agent's token to the process's scrubber for good;
+    the test starts and ends without one."""
+    TOKENS.set((), group="agents")
+    yield
+    TOKENS.set((), group="agents")
+
+
+@pytest.mark.usefixtures("no_agent_tokens")
+def test_a_run_failed_after_a_refused_token_leaves_no_token_or_host_in_any_span_or_metric(
+    make_a2a_app: Callable[..., A2aApp],
+) -> None:
+    captured = Captured()
+    stub = make_a2a_stub("stub", token=KEY)
+    model = FailingChatModel(
+        script=[
+            call("handoff_to_stub", "h1", message=f"Greet the {CONTENT}-handoff."),
+            call("handoff_to_stub", "h2", message=f"Greet the {CONTENT}-handoff again."),
+        ],
+        fail_on_call=2,
+        error=(
+            f"401 from {REFUSING_URL}/a2a: Bearer {CALLER_KEY} was refused by {REFUSING_HOST} "
+            f"({CONTENT}-error)"
+        ),
+    )
+    made = make_a2a_app(
+        model,
+        {"stub": {"url": REFUSING_URL, "read_only": True, "token": CALLER_KEY}},
+        stubs={"stub": stub},
+        a2a_agent_hosts=[f"{REFUSING_HOST}:{REFUSING_PORT}"],
+        telemetry=captured.telemetry,
+    )
+    with TestClient(made.app) as client:
+        # A console run, and one started the earlier way, each failing after the refusal.
+        failed = stream(
+            client, "/threads/r-failed/runs/unattended", {"message": f"Ask the {CONTENT}."}
+        )
+        model.fail_on_call = model.calls + 2
+        stopped = run(client, "r-stopped", f"Ask the {CONTENT} again.")
+        # The index of threads, whose row of the failed run holds its reason.
+        assert client.get("/threads").status_code == 200
+        assert client.get("/threads/r-failed").status_code == 200
+        routes = set(made.app.openapi()["paths"]) | {
+            getattr(route, "path", None) for route in made.app.routes
+        }
+        catalog = {tool.name for tool in made.runtime.catalog}
+
+    # Both runs failed after a hand-off the agent refused: each carried the token Freyja
+    # presents, which the agent did not take, and nothing reached it.
+    assert failed[-1][0] == "error" and stopped[-1][0] == "error"
+    assert stub.record.messages == []
+    assert [ok for path, ok in stub.record.authorized if path != A2A_CARD_PATH] == [False, False]
+    # The refused hand-offs and the failures were recorded.
+    tools = captured.attributes(names.TOOL_SPAN)
+    assert [(found[names.TOOL_NAME], found[names.CALL_OUTCOME]) for found in tools] == [
+        ("handoff_to_stub", "error")
+    ] * 2
+    runs = captured.attributes(names.RUN_SPAN)
+    assert [(found[names.RUN_CONSOLE], found[names.RUN_OUTCOME]) for found in runs] == [
+        (True, "error"),
+        (False, "error"),
+    ]
+    assert {found[names.ERROR_CODE] for found in runs} == {"model_error"}
+
+    texts = captured.texts()
+    assert texts
+    # Neither token: the one the agent asks for and the one Freyja presents.
+    no_key(texts, MARK, "sk-")
+    # The agent's address, and its host by itself.
+    no_address(texts, REFUSING_PORT)
+    no_host(texts, REFUSING_HOST)
+    # Nothing of a message, an argument, or an error's text.
+    no_key(texts, CONTENT)
+
+    rules = allowed({"caller_thread": "r-failed", "catalog": catalog, "routes": routes})
+    rules[names.THREAD_ID] = lambda value: value in {"r-failed", "r-stopped"}
+    found: list[tuple[str, str, Any]] = []
+    for span in captured.spans():
+        found.extend((span.name, key, value) for key, value in (span.attributes or {}).items())
+        description = span.status.description
+        assert description is None or description in CODES or CLASS_NAME.fullmatch(description)
+    for point in captured.points():
+        found.extend((point.metric, key, value) for key, value in point.attributes.items())
+    assert found
+    for where, key, value in found:
+        assert key in rules, f"{where} has an attribute this proof does not know: {key}"
+        assert rules[key](value), f"{where}: {key} holds {value!r}"

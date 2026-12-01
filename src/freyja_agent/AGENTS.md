@@ -26,8 +26,9 @@ other directories are in the `AGENTS.md` at the root of the repository.
   `FREYJA_BACKGROUND_RUN_CONCURRENCY`.
 
 - Two settings belong to LLM profiles: `FREYJA_SECRET_KEY`,
-  a Fernet key or unset, which protects stored API keys and stops startup when it is not a
-  Fernet key, and `FREYJA_LLM_TEST_TIMEOUT_SECONDS`, the most a profile's test may take.
+  a Fernet key or unset, which protects stored API keys, and since feature 006 saved agents'
+  tokens, and stops startup when it is not a Fernet key, and
+  `FREYJA_LLM_TEST_TIMEOUT_SECONDS`, the most a profile's test may take.
 
 - Ten belong to receiving tasks from other agents (feature 009), checked only while it is
   on: `FREYJA_A2A_SERVER`, `FREYJA_A2A_SERVER_WAIT_SECONDS`, `FREYJA_A2A_SERVER_CALLER_TASKS`,

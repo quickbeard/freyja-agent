@@ -203,3 +203,33 @@ async def test_what_a_card_asked_for_is_known_also_after_a_reading_that_failed()
         await link.connect(usable(card(("key",))), limit=1)
     assert (link.connected, link.credential) == (False, "other")
     await link.close()
+
+
+async def test_what_a_card_asks_for_is_known_when_it_asks_for_a_token_none_is_configured_for() -> (
+    None
+):
+    """The walk of the quickstart (request 5, section 2 step 3): an agent with no token whose
+    card asks for one is unusable with `credential_missing`, and `credential` says `bearer`,
+    what the card asked for at the reading (FR-022)."""
+    from freyja_agent.config import A2aAgentConfig
+    from freyja_agent.delegates.a2a_agents import AgentLink
+    from freyja_agent.delegates.agent_cards import CardError
+    from tests.a2a_stub import make_stub
+    from tests.asgi_stream import StreamingASGITransport
+
+    stub = make_stub("stub", token=KEY)
+    link = AgentLink(
+        "stub",
+        A2aAgentConfig(url="http://127.0.0.1:9999"),
+        transport=lambda _name, _url: StreamingASGITransport(stub.app),
+        call_timeout=1,
+    )
+    try:
+        with pytest.raises(CardError) as raised:
+            await link.connect(limit=1)
+    finally:
+        await link.close()
+    assert raised.value.code == "credential_missing"
+    assert (link.connected, link.credential) == (False, "bearer")
+    # Only the card was requested, without a header.
+    assert stub.record.headers == [("/.well-known/agent-card.json", False)]

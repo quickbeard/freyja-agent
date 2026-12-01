@@ -451,7 +451,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - that a card asking for one is now usable with it;
   - `auth_required`'s new meaning.
 - [X] T044 [US1] Run the whole suite, `pnpm test`, and `tests/test_agents_md.py`.
-- [ ] T045 [US1] Have an independent reviewer read the diff as the standing rules give it. Ask:
+- [X] T045 [US1] Have an independent reviewer read the diff as the standing rules give it. Ask:
   - whether any request can carry the token to a card, another origin, a redirect, or an agent whose card asks for none;
   - whether any text the service keeps or gives can hold a token;
   - whether `Callers` and agents can erase each other's tokens.
@@ -674,7 +674,7 @@ A card that asks for any credential is still refused as today: no token exists y
 
 **Independent Test**: quickstart.md section 4. `tests/test_agent_tokens_nowhere.py`, `tests/test_agents_address_nowhere.py`, `tests/test_thread_index_nowhere.py`, and `tests/test_telemetry_nowhere.py`.
 
-- [ ] T080 [P] [US4] Extend `tests/test_agent_tokens_nowhere.py` to drive every route of the Agents section with an environment agent and a saved agent, each with one of the two tokens, at the recognizable host. Include:
+- [X] T080 [P] [US4] Extend `tests/test_agent_tokens_nowhere.py` to drive every route of the Agents section with an environment agent and a saved agent, each with one of the two tokens, at the recognizable host. Include:
   - refusals, a check, a change of token, a removal, and a move;
   - runs that complete, pause, and fail;
   - an agent that refuses its token;
@@ -683,9 +683,9 @@ A card that asks for any credential is still refused as today: no token exists y
   - a caller's thread (feature 009) with a caller token beside the agents'.
 
   Search every sink of T029 for both tokens beyond their hints, and for the caller token.
-- [ ] T081 [P] [US4] Extend `tests/test_agents_address_nowhere.py` with the same drive. Its last test (every route and refusal code driven by some part) passes with the new codes.
-- [ ] T082 [P] [US4] Extend `tests/test_thread_index_nowhere.py` and `tests/test_telemetry_nowhere.py` with a failed run whose error came from a refused token at the recognizable host.
-- [ ] T083 [US4] Run the four proofs at DEBUG and at INFO, and record in plan.md anything they found and how it was fixed.
+- [X] T081 [P] [US4] Extend `tests/test_agents_address_nowhere.py` with the same drive. Its last test (every route and refusal code driven by some part) passes with the new codes.
+- [X] T082 [P] [US4] Extend `tests/test_thread_index_nowhere.py` and `tests/test_telemetry_nowhere.py` with a failed run whose error came from a refused token at the recognizable host.
+- [X] T083 [US4] Run the four proofs at DEBUG and at INFO, and record in plan.md anything they found and how it was fixed.
 
 **Checkpoint**: every user story is built and proven.
 
@@ -695,26 +695,26 @@ A card that asks for any credential is still refused as today: no token exists y
 
 **Plan phase 5, second half.**
 
-- [ ] T084 Walk the whole of quickstart.md on a check instance by the standing rules, in its order, and correct it where the built feature differs. Record in plan.md anything the walk found that no test covers.
-- [ ] T085 [P] Read the following against the code:
+- [X] T084 Walk the whole of quickstart.md on a check instance by the standing rules, in its order, and correct it where the built feature differs. Record in plan.md anything the walk found that no test covers.
+- [X] T085 [P] Read the following against the code:
   - `README.md`, `docs/agents.md`, and `docs/web-console.md`;
   - `AGENTS.md`, `src/freyja_agent/AGENTS.md`, and `src/freyja_agent/delegates/AGENTS.md`;
   - `web/README.md`;
   - `.env.example`.
 
   They describe only what exists and name every file this feature added. Every setting is in `.env.example` and in the README's Configuration table.
-- [ ] T086 [P] Read `specs/003-a2a-agent-delegation/contracts/agent-config.md` and `specs/005-web-delegate-agents/contracts/openapi.yaml` against the routes, and contracts/agents-api.md against both.
-- [ ] T087 [P] Compare the two coverage numbers with T001's. Raise `fail_under` in `pyproject.toml` or a threshold in `web/vitest.config.mts` only with the owner's word.
-- [ ] T088 Run every gate once more on the finished branch:
+- [X] T086 [P] Read `specs/003-a2a-agent-delegation/contracts/agent-config.md` and `specs/005-web-delegate-agents/contracts/openapi.yaml` against the routes, and contracts/agents-api.md against both.
+- [X] T087 [P] Compare the two coverage numbers with T001's. Raise `fail_under` in `pyproject.toml` or a threshold in `web/vitest.config.mts` only with the owner's word.
+- [X] T088 Run every gate once more on the finished branch:
   - the commit hook over all files (`uv run pre-commit run --all-files`, touching nothing while it runs);
   - `pnpm test:e2e` in both browsers;
   - the opt-in Postgres tests against `freyja_test_remote`;
   - Semgrep;
   - Trivy over the source;
   - the service's image built with `--network host` and scanned. In the image, check that `ssl.create_default_context()` loads the image's authorities.
-- [ ] T089 [P] Record in plan.md what was built differently from the plan, with the reason.
+- [X] T089 [P] Record in plan.md what was built differently from the plan, with the reason.
 - [ ] T090 Drop `freyja_test_remote` (`docker exec freyja-agent-postgres-1 dropdb -p 5434 -U freyja freyja_test_remote`) once the last request is merged.
-- [ ] T091 Write the release note the plan's Rollout asks for, in the request's description:
+- [X] T091 Write the release note the plan's Rollout asks for, in the request's description:
   - every instance runs this version before the first remote agent or token is saved;
   - every `https` agent is verified against the machine's trust store.
 

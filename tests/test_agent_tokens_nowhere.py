@@ -9,16 +9,23 @@ What is driven: a hand-off that completes, one left paused, one whose task fails
 that then fails, a console run (feature 007) with a hand-off, and a task kept pending with
 progress that holds the token (feature 008), checked by the worker and delivered. Then every
 answer, every stream, what the checkpointer keeps, the agent task rows and their progress,
-the list of threads and each row, every span and metric, and every line logged at DEBUG are
-searched for the token. Its last four characters appear in ``token_hint`` and nowhere else.
+the list of threads and each row, every span and metric, and every line logged are searched
+for the token. Its last four characters appear in ``token_hint`` and nowhere else.
 
-The last test is the cut of a progress text (FR-021): a token across position 2,000 leaves
-no part of itself, since it is taken out before the text is cut.
+The second test is the cut of a progress text (FR-021): a token across position 2,000 leaves
+no part of itself, since it is taken out before the text is cut. Request 3 (T050) adds the
+refusals and the agents that cannot be used, and request 4 (T063) a saved agent's token
+through the routes. Request 5 (T080) searches the drive the address proof searches too
+(``drive_everything`` in ``tests/nowhere.py``): both kinds of agent, each with one of the two
+tokens, at the recognizable host, through every route of the Agents section and runs of
+every kind, beside a named caller's token (feature 009).
+
+Every part that logs is run with the log at DEBUG and at INFO (T083), with Freyja's own
+loggers lowered once the app has started (``logging_at``).
 """
 
 import itertools
 import logging
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -26,13 +33,33 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
-from freyja_agent.delegates.a2a_agents import PROGRESS_LIMIT, kept_progress, state_name
+from freyja_agent.delegates.a2a_agents import PROGRESS_LIMIT, kept_progress
 from freyja_agent.delegates.addresses import AGENT_WITHHELD, TOKENS
 from freyja_agent.delegates.agent_transport import CheckedTransport
-from tests.a2a_stub import StubAgent, make_stub
+from tests.a2a_stub import CARD_PATH, make_stub
 from tests.conftest import TEST_SECRET, A2aApp, holds_port
 from tests.fakes import FailingChatModel, FakeClock, ScriptedChatModel
-from tests.nowhere import KEY, MARK, NEW_KEY, Seen, kept, no_key, strings
+from tests.nowhere import (
+    CALLER_KEY,
+    DRIVE_HELPER_URL,
+    DRIVE_MOVED_URL,
+    KEY,
+    LEVELS,
+    MARK,
+    NEW_KEY,
+    REPEATED,
+    Seen,
+    Written,
+    addresses,
+    drive_everything,
+    finished,
+    kept,
+    logged_by_the_service,
+    logging_at,
+    no_key,
+    strings,
+    tool_results,
+)
 from tests.telemetry_capture import Captured
 from tests.test_agent_refusals import Through
 from tests.test_agent_transport import Dialler, resolver
@@ -43,9 +70,6 @@ HINT = KEY[-4:]
 # A call time limit that makes a ``hold`` task pending, and the worker's interval.
 LIMIT = 0.3
 INTERVAL = 10.0
-REPEATED = f"Token: {AGENT_WITHHELD}"
-# The logger of the A2A SDK's server, which here is the stand-in's alone.
-STAND_IN_SERVER = "a2a.server"
 
 
 @pytest.fixture(autouse=True)
@@ -71,60 +95,19 @@ def approve(seen: Seen, path: str, events: list[tuple[str, Any]]) -> list[tuple[
     return seen.stream(path, body, debug="true")
 
 
-def tool_results(events: list[tuple[str, Any]], name: str) -> list[str]:
-    return [
-        message["content"]
-        for kind, data in events
-        if kind == "update" and data["node"] == "tools"
-        for message in data["data"].get("messages", [])
-        if message["type"] == "tool" and message["name"] == name
-    ]
-
-
-class Written(logging.Handler):
-    """Every record formatted when it is emitted, as a deployment's handler writes it."""
-
-    def __init__(self) -> None:
-        super().__init__(logging.DEBUG)
-        self.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
-        self.lines: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(self.format(record))
-
-
-def logged_by_the_service(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Every record kept, formatted now as ``logged`` formats it, but the stand-in's
-    server's."""
-    return [
-        caplog.handler.format(record)
-        for record in caplog.records
-        if not record.name.startswith(STAND_IN_SERVER)
-    ]
-
-
-def finished(client: TestClient, agent: StubAgent, task_id: str) -> None:
-    """Wait until the stand-in has ended the task, read without a request."""
-    deadline = time.monotonic() + 5
-    while True:
-        task = client.portal.call(agent.task, task_id)
-        if task is not None and state_name(task.status.state) == "completed":
-            return
-        assert time.monotonic() < deadline, f"task {task_id} did not complete"
-        time.sleep(0.02)
-
-
 def no_hint(texts: list[str]) -> None:
     """Fail when the token's last four characters stand as a number of their own anywhere."""
     for text in texts:
         assert not holds_port(text, HINT), f"{HINT!r} found in: {text[:300]}"
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_agent_s_token_is_in_nothing_the_service_returns_streams_keeps_sends_or_logs(
     make_a2a_app: Callable[..., A2aApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
     clock: FakeClock,
+    level: int,
 ) -> None:
     numbers = itertools.count(1)
     agent = make_stub(
@@ -161,7 +144,11 @@ def test_an_agent_s_token_is_in_nothing_the_service_returns_streams_keeps_sends_
 
     written = Written()
     logging.getLogger().addHandler(written)
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         seen = Seen(client, sse_events)
         seen.call("GET", "/tools")
         seen.call("GET", "/healthz")
@@ -311,8 +298,12 @@ def call(tool: str, call_id: str, **args: Any) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"id": call_id, "name": tool, "args": args}])
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_agent_s_token_is_in_no_refusal_and_no_line_about_an_agent_that_cannot_be_used(
-    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    level: int,
 ) -> None:
     """Every agent holds ``KEY``. One accepts it, then asks for another token, so a message, a
     cancel, and a check of its task are refused; one answers 401 to a card that asks for
@@ -356,7 +347,11 @@ def test_an_agent_s_token_is_in_no_refusal_and_no_line_about_an_agent_that_canno
 
     written = Written()
     logging.getLogger().addHandler(written)
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         seen = Seen(client, sse_events)
         held = seen.stream("/threads/r-1/runs", {"message": "Hold."}, debug="true")
         assert held[-1] == ("end", {"status": "completed"})
@@ -429,8 +424,12 @@ MOVED_URL = "http://127.0.0.1:9462"
 HINTS = (KEY[-4:], NEW_KEY[-4:])
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_a_saved_agent_s_token_is_in_nothing_its_routes_return_keep_or_log(
-    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    level: int,
 ) -> None:
     """A saved agent is added with ``KEY``, handed work by a run whose stand-in repeats the
     token, has its token replaced by ``NEW_KEY`` and handed work again, removed, entered
@@ -456,7 +455,11 @@ def test_a_saved_agent_s_token_is_in_nothing_its_routes_return_keep_or_log(
 
     written = Written()
     logging.getLogger().addHandler(written)
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         seen = Seen(client, sse_events)
 
         def agents_route(method: str, path: str = "/agents", **kwargs: Any) -> Any:
@@ -544,6 +547,117 @@ def test_a_saved_agent_s_token_is_in_nothing_its_routes_return_keep_or_log(
     for where, texts in everything.items():
         assert texts, f"nothing was searched in {where}"
         no_key(texts, KEY, NEW_KEY, MARK)
+        for text in texts:
+            for hint in HINTS:
+                assert not holds_port(text, hint), f"{hint!r} found in {where}: {text[:300]}"
+
+
+# Request 5 (T080): everything together. An environment agent holding ``KEY`` and a saved
+# agent holding ``NEW_KEY``, both at the recognizable host, through every route of the Agents
+# section and runs of every kind, beside a named caller holding ``CALLER_KEY``
+# (``tests/nowhere.py``, ``drive_everything``).
+
+
+def model_inputs(drove: Any) -> list[str]:
+    """Every message the model was given, on every call, the caller's thread's included."""
+    return [str(message.content) for seen in drove.made.model.seen for message in seen]
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_no_token_of_an_agent_or_a_caller_is_in_anything_one_drive_through_everything_gives(
+    make_a2a_server_app: Callable[..., Any],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    clock: FakeClock,
+    level: int,
+) -> None:
+    drove = drive_everything(make_a2a_server_app, sse_events, caplog, clock, level)
+
+    # What was driven happened. Each stand-in got its messages with its token, and the desk
+    # refused the last one, sent with the token it no longer accepts.
+    assert [m.text for m in drove.desk.record.messages] == [
+        "With the environment's token.",
+        "fail: now",
+        "hold: report",
+    ]
+    assert [m.text for m in drove.helper.record.messages] == [
+        "With the saved token.",
+        "From the console.",
+    ]
+    assert [m.text for m in drove.moved.record.messages] == ["For the caller."]
+    for agent in (drove.helper, drove.moved):
+        rpc = [ok for path, ok in agent.record.authorized if path != CARD_PATH]
+        assert rpc and all(rpc)
+    desk_rpc = [ok for path, ok in drove.desk.record.authorized if path != CARD_PATH]
+    assert desk_rpc[-1] is False and desk_rpc[:-1] and all(desk_rpc[:-1])
+    # Each reply, failure, and progress repeated the token where the service took it out.
+    events = drove.events
+    for thread, agent in (("t-1", "helper"), ("t-3", "desk"), ("t-4", "helper")):
+        (result,) = tool_results(events[thread], f"handoff_to_{agent}")
+        assert result.startswith(f"Agent '{agent}' completed task") and REPEATED in result
+    (failure,) = tool_results(events["t-5"], "handoff_to_desk")
+    assert f"failed this task on purpose. {REPEATED}" in failure
+    assert events["t-5"][-1][0] == "error"
+    assert drove.progress == [f"Working on it. {REPEATED}", f"Half done. {REPEATED}"]
+    assert tool_results(events["t-7"], "handoff_to_desk") == [
+        "Agent 'desk' refused the credential Freyja presented."
+    ]
+    assert events["t-2"][-1][0] == "interrupt"
+    assert (drove.caller_task.state, drove.caller_task.caller) == ("completed", "alpha")
+    assert any(REPEATED in text for text in drove.in_threads)
+    # The caller's message reached the model with its token taken out.
+    assert any("My token is" in text for text in model_inputs(drove))
+    lines = drove.messages
+    assert [line for line in lines if line.startswith("Agent helper: its token was ")] == [
+        "Agent helper: its token was added",
+        "Agent helper: its token was replaced",
+        "Agent helper: its token was removed",
+        "Agent helper: its token was added",
+        "Agent helper: its token was replaced",
+    ]
+    assert any(line.startswith("Agent desk refused a request (message): ") for line in lines)
+    # The token's last four characters, in ``token_hint`` of the agents' answers.
+    shown = {
+        agent.get("token_hint")
+        for answer in drove.answers
+        for agent in [answer, answer.get("agent") or {}, *answer.get("agents", [])]
+    }
+    assert set(HINTS) <= shown
+    listed = [agent for answer in drove.answers for agent in answer.get("agents", [])]
+    assert {(agent["name"], agent["token_hint"]) for agent in listed} >= {
+        ("desk", HINTS[0]),
+        ("helper", HINTS[1]),
+    }
+    assert {url for answer in drove.answers for url in addresses(answer)} == {
+        DRIVE_HELPER_URL,
+        DRIVE_MOVED_URL,
+    }
+    assert drove.captured.spans(), "telemetry recorded nothing"
+
+    # The search: no part of either agent's token, nor of the caller's, in anything, and the
+    # agents' tokens' last four only in ``token_hint``.
+    everything = {
+        "answers, streams, the A2A routes, and the list of threads": drove.seen.texts,
+        "the Agents answers": [
+            text for answer in drove.answers for text in strings(answer, but="token_hint")
+        ],
+        "the Agents refusals": drove.refusals,
+        "the checks": [repr(check) for check in drove.checks.values()],
+        "the checkpointer": drove.in_threads,
+        "the rows of the stores": drove.rows,
+        "telemetry": drove.captured.texts(),
+        "the log as it was written": drove.written,
+        "the log": drove.logged,
+        "what the model was told": model_inputs(drove),
+        "what the agents were sent": [
+            m.text
+            for agent in (drove.desk, drove.helper, drove.moved)
+            for m in agent.record.messages
+        ],
+    }
+    for where, texts in everything.items():
+        assert texts, f"nothing was searched in {where}"
+        no_key(texts, KEY, NEW_KEY, CALLER_KEY, MARK)
         for text in texts:
             for hint in HINTS:
                 assert not holds_port(text, hint), f"{hint!r} found in {where}: {text[:300]}"

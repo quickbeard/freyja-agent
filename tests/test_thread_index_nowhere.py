@@ -11,18 +11,21 @@ It shares its tools with the proofs of features 004 and 005, in ``tests/nowhere.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
-from tests.a2a_stub import make_stub
+from freyja_agent.delegates.addresses import TOKENS
+from tests.a2a_stub import CARD_PATH, make_stub
 from tests.conftest import A2aApp, LlmApp
 from tests.fakes import FailingChatModel
 from tests.nowhere import (
+    KEY,
     MARK,
+    NEW_KEY,
     LeakyModel,
     Seen,
     found,
@@ -54,11 +57,15 @@ NOTIFY = AIMessage(
 )
 
 
-def handoff(message: str, call_id: str) -> AIMessage:
+def handoff(message: str, call_id: str, agent: str = "helper") -> AIMessage:
     return AIMessage(
         content="",
-        tool_calls=[{"id": call_id, "name": "handoff_to_helper", "args": {"message": message}}],
+        tool_calls=[{"id": call_id, "name": f"handoff_to_{agent}", "args": {"message": message}}],
     )
+
+
+def handoff_to_stub(message: str, call_id: str) -> AIMessage:
+    return handoff(message, call_id, "stub")
 
 
 def index_routes(seen: Seen, *threads: str) -> dict[str, str]:
@@ -382,3 +389,104 @@ def test_a_remote_host_is_in_no_row_of_the_list_and_in_no_line_logged(
     no_address(rows.texts, 9784)
     no_host(logged(caplog), REMOTE_HOST)
     no_address(logged(caplog), 9784)
+
+
+# Feature 006, T082: a failed run whose error came from a refused token. The agent is on a
+# remote host the deployment lists; its stand-in asks for ``KEY`` while Freyja presents
+# ``NEW_KEY``, so the hand-off is refused, and the model then fails with an error that repeats
+# the token Freyja presented, the agent's address, and its host. The index's answers and every
+# line logged hold neither token, not even a hint of one, nor the address nor the host.
+REFUSING_HOST = "remote-agents.example"
+REFUSING_PORT = 9785
+REFUSING_URL = f"https://{REFUSING_HOST}:{REFUSING_PORT}"
+REFUSED_RESULT = "Agent 'stub' refused the credential Freyja presented."
+# The logger of the A2A SDK's server, which here is the stand-in's alone: it is the agent's
+# own log, not the service's.
+STAND_IN_SERVER = "a2a.server"
+
+
+@pytest.fixture
+def no_agent_tokens() -> Iterator[None]:
+    """The registry adds an environment agent's token to the process's scrubber for good;
+    the test starts and ends without one."""
+    TOKENS.set((), group="agents")
+    yield
+    TOKENS.set((), group="agents")
+
+
+@pytest.mark.parametrize("level", [logging.DEBUG, logging.INFO], ids=["DEBUG", "INFO"])
+@pytest.mark.usefixtures("no_agent_tokens")
+def test_a_run_failed_after_a_refused_token_leaves_no_token_or_host_in_the_index_or_log(
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    level: int,
+) -> None:
+    stub = make_stub("stub", token=KEY)
+    model = FailingChatModel(
+        script=[handoff_to_stub("Hello.", "h1"), handoff_to_stub("Hello again.", "h2")],
+        fail_on_call=2,
+        error=(
+            f"401 from {REFUSING_URL}/a2a: Bearer {NEW_KEY} was refused by {REFUSING_HOST}, "
+            "and the provider gave up."
+        ),
+    )
+    made = make_a2a_app(
+        model,
+        {"stub": {"url": REFUSING_URL, "read_only": True, "token": NEW_KEY}},
+        stubs={"stub": stub},
+        a2a_agent_hosts=[f"{REFUSING_HOST}:{REFUSING_PORT}"],
+    )
+
+    with caplog.at_level(level), TestClient(made.app) as client:
+        # A console run, which the list keeps the reason of, and one started the earlier way.
+        runs = Seen(client, sse_events)
+        failed = runs.stream(
+            "/threads/r-failed/runs/unattended", {"message": "Ask the helper."}, debug="true"
+        )
+        assert failed[-1][0] == "error"
+        refused = [
+            message["content"]
+            for message in runs.state("r-failed")["messages"]
+            if message["type"] == "tool"
+        ]
+        model.fail_on_call = model.calls + 2
+        with client.stream(
+            "POST", "/threads/r-stopped/runs", json={"message": "Ask it again."}
+        ) as response:
+            stopped = sse_events(response.iter_lines())
+        assert stopped[-1][0] == "error"
+
+        rows = Seen(client, sse_events)
+        statuses = index_routes(rows, "r-failed", "r-stopped")
+        row = rows.call("GET", "/threads/r-failed").json()
+        # Read again after the list settled both rows.
+        index_routes(rows, "r-failed", "r-stopped")
+
+    # The hand-offs were refused: each carried Freyja's token, which the agent did not take,
+    # and nothing reached it.
+    assert refused == [REFUSED_RESULT]
+    assert stub.record.messages == []
+    carried = [ok for path, ok in stub.record.authorized if path != CARD_PATH]
+    assert carried == [False, False]
+    assert statuses == {"r-failed": "failed", "r-stopped": "stopped"}
+    # The reason is kept and given, without the token, the address, or the host.
+    assert row["error"]["code"] == "model_error"
+    assert "was refused by" in row["error"]["message"]
+    # The index: neither token, nor a hint of either, nor the agent's address or host.
+    no_key(rows.texts, MARK, NEW_KEY[-4:], KEY[-4:])
+    no_address(rows.texts, REFUSING_PORT)
+    no_host(rows.texts, REFUSING_HOST)
+    # The console run's own stream may keep a host by itself (FR-023), and nothing else.
+    no_key(runs.texts, MARK)
+    no_address(runs.texts, REFUSING_PORT)
+    # Every line the service logged, at either level.
+    lines = [
+        caplog.handler.format(record)
+        for record in caplog.records
+        if not record.name.startswith(STAND_IN_SERVER)
+    ]
+    assert lines
+    no_key(lines, MARK)
+    no_address(lines, REFUSING_PORT)
+    no_host(lines, REFUSING_HOST)
