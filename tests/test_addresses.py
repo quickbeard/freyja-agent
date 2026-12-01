@@ -789,3 +789,47 @@ def test_a_record_is_cleaned_when_only_an_agent_s_token_is_known() -> None:
         addresses.TOKENS = saved
         logging.setLogRecordFactory(before)
     assert line == f"freyja_agent.test sent {addresses.AGENT_WITHHELD}"
+
+
+# Convergence (T092): a host may hold an underscore, as `FREYJA_A2A_AGENT_HOSTS` accepts
+# one, and is removed like any other (FR-023).
+UNDERSCORED = "https://svc_billing.internal:8443/a2a"
+
+
+@pytest.fixture
+def underscored() -> AddressScrubber:
+    made = AddressScrubber()
+    made.mark_saved(UNDERSCORED)
+    made.keep_name("agent_one", "http://agent_one:9000")
+    made.mark_saved("http://agent_one:9000")
+    return made
+
+
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        (f"error at {UNDERSCORED}/x", f"error at {ADDRESS}/x"),
+        ("svc_billing.internal:8443 refused", f"{ADDRESS} refused"),
+        ("POST http://agent_one:9000/ failed", f"POST {ADDRESS}/ failed"),
+    ],
+)
+def test_an_address_whose_host_holds_an_underscore_is_removed(
+    underscored: AddressScrubber, text: str, cleaned: str
+) -> None:
+    assert underscored.scrub(text) == cleaned
+
+
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        ("host svc_billing.internal said no", f"host {ADDRESS} said no"),
+        (f"{UNDERSCORED}/x failed", f"{ADDRESS}/x failed"),
+        # Part of a longer name: another host, kept.
+        ("my_svc_billing.internal", "my_svc_billing.internal"),
+        ("svc_billing.internal_two", "svc_billing.internal_two"),
+    ],
+)
+def test_a_remote_host_that_holds_an_underscore_is_removed_where_it_stands_alone(
+    underscored: AddressScrubber, text: str, cleaned: str
+) -> None:
+    assert underscored.scrub_hosts(text) == cleaned

@@ -76,6 +76,7 @@ from tests.nowhere import (
     drive_everything,
     found,
     kept,
+    logged,
     logging_at,
     no_address,
     no_host,
@@ -1868,3 +1869,48 @@ def test_every_route_and_every_refusal_of_the_agents_section_is_driven_by_a_part
         if entry[2] is not None and entry[2] not in CONTRACT[(entry[0], entry[1])]
     )
     assert beyond == [], "a route gave a refusal the contract does not give it"
+
+
+# Convergence (T092): an agent host whose name holds an underscore, which the setting
+# accepts, is kept out of everything as any other host is (FR-023).
+UNDERSCORED_HOST = "svc_billing.internal"
+UNDERSCORED_PORT = 9811
+UNDERSCORED_URL = f"https://{UNDERSCORED_HOST}:{UNDERSCORED_PORT}"
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_an_agent_host_with_an_underscore_is_in_nothing_the_service_returns_or_logs(
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    level: int,
+) -> None:
+    model = ScriptedChatModel(script=[handoff("Greet the billing desk.", agent="billing"), DONE])
+    billing = make_stub("billing")
+    made = make_a2a_app(
+        model,
+        {"billing": {"url": UNDERSCORED_URL, "read_only": True}},
+        stubs={"billing": billing},
+        a2a_agent_hosts=[f"{UNDERSCORED_HOST}:{UNDERSCORED_PORT}"],
+    )
+    transport = put(made, UNDERSCORED_URL, billing)
+
+    with caplog.at_level(level), TestClient(made.app) as client, logging_at(caplog, level):
+        seen = Seen(client, sse_events)
+        # Down: the library's error names the address, the host, and the port.
+        transport.down = True
+        events = seen.stream("/threads/u-1/runs", {"message": "hello"}, debug="true")
+        seen.call("POST", "/agents/env.billing/check")
+        seen.call("GET", "/agents")
+        seen.call("GET", "/tools")
+        seen.call("GET", "/threads")
+        seen.state("u-1")
+        in_threads = kept(made.runtime.agent.checkpointer)
+        lines = logged(caplog)
+
+    (result,) = tool_results(events, "handoff_to_billing")
+    assert result["content"].startswith("Agent 'billing' could not be reached")
+    assert events[-1] == ("end", {"status": "completed"})
+    texts = [*seen.texts, *in_threads, *lines]
+    no_host(texts, UNDERSCORED_HOST)
+    no_address(texts, UNDERSCORED_PORT)

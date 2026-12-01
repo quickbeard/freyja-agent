@@ -38,8 +38,8 @@ export function CheckResult({ check }: { check: AgentCheck }) {
       )}
       {!check.recorded && (
         <p className="text-muted-foreground">
-          This result was not recorded: the agent was moved or removed while it
-          was checked.
+          This result was not recorded: the agent was moved or removed, or its
+          token or its card details changed, while it was checked.
         </p>
       )}
     </>

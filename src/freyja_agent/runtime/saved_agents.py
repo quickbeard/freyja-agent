@@ -140,7 +140,8 @@ TokenChange = StoredToken | Literal["remove"] | None
 class CardRecorded:
     """What became of card details a check read (FR-014, FR-015)."""
 
-    # False when the agent was moved or removed since the check began: nothing was kept.
+    # False when the agent was moved or removed, or its token or its card details changed,
+    # since the writer read them: nothing was kept.
     recorded: bool
     # True when the kept details were replaced by different ones.
     changed: bool = False
@@ -180,7 +181,14 @@ class SavedAgentStore(Protocol):
 
     async def remove(self, agent_id: str, version: int) -> int: ...
 
-    async def replace_card(self, agent_id: str, ref: str, card: dict[str, Any]) -> CardRecorded: ...
+    async def replace_card(
+        self,
+        agent_id: str,
+        ref: str,
+        card: dict[str, Any],
+        *,
+        expected: dict[str, Any] | None = None,
+    ) -> CardRecorded: ...
 
     async def pending_counts(self) -> dict[str, int]: ...
 
@@ -262,6 +270,20 @@ def token_changes(
     if token == REMOVE or (moved_to is not None and not same_place(record.url, moved_to)):
         return {"token_encrypted": None, "token_hint": None}
     return {}
+
+
+def _same_agent(record: SavedAgentRecord, key: str) -> bool:
+    """Whether ``record`` is still the agent ``key`` names: a ``ref`` names its address, and a
+    ``link_key`` its token too, so that details read before a change of the token are not
+    kept after it (feature 006, convergence T109)."""
+    return record.link_key == key if key.count(":") == 2 else record.ref == key
+
+
+def _as_read(kept: dict[str, Any], expected: dict[str, Any] | None) -> bool:
+    """Whether the kept card details are still those a writer read, when it says which:
+    a write made from an earlier reading must not put back what another write cleaned
+    (feature 006, convergence T114)."""
+    return expected is None or kept == plain(expected)
 
 
 class InMemorySavedAgentStore:
@@ -409,13 +431,23 @@ class InMemorySavedAgentStore:
         self._revision += 1
         return given_up
 
-    async def replace_card(self, agent_id: str, ref: str, card: dict[str, Any]) -> CardRecorded:
+    async def replace_card(
+        self,
+        agent_id: str,
+        ref: str,
+        card: dict[str, Any],
+        *,
+        expected: dict[str, Any] | None = None,
+    ) -> CardRecorded:
         record = self._agents.get(agent_id)
-        if record is None or record.ref != ref:
+        if record is None or not _same_agent(record, ref):
             return CardRecorded(recorded=False)
         card = plain(card)
         if record.card == card:
+            # Already what is written: recorded, whatever the writer read (T117).
             return CardRecorded(recorded=True)
+        if not _as_read(record.card, expected):
+            return CardRecorded(recorded=False)
         self._agents[agent_id] = replace(record, card=card, card_read_at=self._now())
         self._revision += 1
         return CardRecorded(recorded=True, changed=True)
@@ -637,18 +669,29 @@ class PostgresSavedAgentStore:
             await conn.execute(BUMP_REVISION)
             return given_up
 
-    async def replace_card(self, agent_id: str, ref: str, card: dict[str, Any]) -> CardRecorded:
+    async def replace_card(
+        self,
+        agent_id: str,
+        ref: str,
+        card: dict[str, Any],
+        *,
+        expected: dict[str, Any] | None = None,
+    ) -> CardRecorded:
         async with self._pool.connection() as conn, conn.transaction():
             # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
             cursor = await conn.execute(
                 _SELECT + sql.SQL(" WHERE id = %(id)s FOR UPDATE"), {"id": agent_id}
             )
             row = await cursor.fetchone()
-            if row is None or _record(row).ref != ref:
+            # Under the row's lock: compared and written in one step.
+            if row is None or not _same_agent(_record(row), ref):
                 return CardRecorded(recorded=False)
             card = plain(card)
             if row["card"] == card:
+                # Already what is written: recorded, whatever the writer read (T117).
                 return CardRecorded(recorded=True)
+            if not _as_read(row["card"], expected):
+                return CardRecorded(recorded=False)
             await conn.execute(
                 "UPDATE freyja_agents SET card = %(card)s, card_read_at = now() WHERE id = %(id)s",
                 {"id": agent_id, "card": Jsonb(card)},

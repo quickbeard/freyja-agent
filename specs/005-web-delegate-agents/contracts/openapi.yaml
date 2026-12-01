@@ -453,7 +453,7 @@ components:
         checked_at: { type: string, format: date-time }
         recorded:
           type: boolean
-          description: False when the agent was moved or removed while the check ran, so the result was not kept.
+          description: False when the agent was moved or removed while the check ran, or, added by feature 006, its token changed or its card details were replaced, so the result was not kept.
         card_changed:
           type: boolean
           description: >

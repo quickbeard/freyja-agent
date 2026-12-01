@@ -305,7 +305,10 @@ export type AgentCheck = {
   /** The service's own sentence for `reason`. */
   message: string | null;
   checked_at: string;
-  /** False when the agent was moved or removed while the check ran: nothing was kept. */
+  /**
+   * False when the agent was moved or removed, or its token or its card details changed,
+   * while the check ran: nothing was kept.
+   */
   recorded: boolean;
   /** True when the check replaced the card details kept or shown for the agent. */
   card_changed: boolean;

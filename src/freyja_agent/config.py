@@ -110,14 +110,29 @@ def host_key(host: str) -> str | None:
     return name if HOST_NAME.fullmatch(name) else None
 
 
+_PORT = re.compile(r"[0-9]{1,5}")
+
+
+def _is_ipv6(text: str) -> bool:
+    try:
+        return ipaddress.ip_address(text).version == 6
+    except ValueError:
+        return False
+
+
 def agent_host(entry: str) -> tuple[str, int]:
     """One entry of ``FREYJA_A2A_AGENT_HOSTS`` as it is kept. Raises ``ValueError`` with the
     setting's rule, never with the entry."""
     text = entry.strip()
     host, colon, port_text = text.rpartition(":")
-    refused = not colon or not port_text.isdigit() or not host
+    # ASCII digits only: ``str.isdigit`` takes other scripts' digits, and superscripts that
+    # ``int`` refuses with the entry's text (convergence, T095).
+    refused = not colon or _PORT.fullmatch(port_text) is None or not host
     if not refused and ":" in host and not (host.startswith("[") and host.endswith("]")):
         refused = True  # an IPv6 address is written in brackets
+    if not refused and (host.startswith("[") or host.endswith("]")):
+        # Brackets hold an IPv6 address and nothing else.
+        refused = not (host.startswith("[") and host.endswith("]")) or not _is_ipv6(host[1:-1])
     key = None if refused else host_key(host)
     port = int(port_text) if not refused else 0
     if key is None or not 1 <= port <= 65535 or is_local_host(key):

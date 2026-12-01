@@ -444,7 +444,8 @@ class AgentCheck(BaseModel):
     )
     message: str | None
     checked_at: datetime
-    # False when the agent was moved or removed while the check ran: nothing was kept.
+    # False when the agent was moved or removed, or its token or its card details changed,
+    # while the check ran: nothing was kept.
     recorded: bool
     # True when this check replaced the card details kept or shown for the agent by
     # different ones. The agent's tools are described from the new details from the next run.

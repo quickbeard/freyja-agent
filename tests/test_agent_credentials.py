@@ -233,3 +233,51 @@ async def test_what_a_card_asks_for_is_known_when_it_asks_for_a_token_none_is_co
     assert (link.connected, link.credential) == (False, "bearer")
     # Only the card was requested, without a header.
     assert stub.record.headers == [("/.well-known/agent-card.json", False)]
+
+
+async def test_a_stored_token_that_cannot_be_presented_is_the_reason_whatever_the_card_asks() -> (
+    None
+):
+    """Convergence (T096): a saved agent whose stored token cannot be read is listed with
+    `credential_unreadable`, also when its card asks for another kind of credential, so the
+    console offers to enter the token again (FR-009, research R8)."""
+    import httpx
+
+    from freyja_agent.config import A2aAgentConfig
+    from freyja_agent.delegates.a2a_agents import AgentLink
+    from freyja_agent.delegates.agent_cards import CardError, CardProblem
+
+    other = card(("key",))
+    other.supported_interfaces.add(url="http://127.0.0.1:9999", protocol_binding="JSONRPC")
+    other.default_input_modes.append("text/plain")
+    link = AgentLink(
+        "stub",
+        A2aAgentConfig(url="http://127.0.0.1:9999"),
+        transport=lambda _name, _url: httpx.MockTransport(lambda _request: httpx.Response(500)),
+        call_timeout=1,
+        withheld=CardProblem.of("credential_unreadable"),
+    )
+    try:
+        with pytest.raises(CardError) as raised:
+            await link.connect(other, limit=1)
+    finally:
+        await link.close()
+    assert raised.value.code == "credential_unreadable"
+    assert link.credential == "other"
+
+
+@pytest.mark.parametrize("length", [93, 256, 1024, 4096])
+def test_a_card_that_repeats_a_long_token_keeps_no_part_of_it_after_the_cut(length: int) -> None:
+    """Convergence (T110): each token cleaned away shortens the text, which pulls what the
+    first cut left of a token into the kept part; that remnant is dropped (FR-021)."""
+    from freyja_agent.delegates.addresses import TokenScrubber
+    from freyja_agent.delegates.agent_cards import card_details
+
+    long_token = ("k" + "0123456789abcdef" * 300)[:length]
+    own = TokenScrubber()
+    own.set([long_token], group="agents")
+    made = card()
+    made.description = long_token * (20000 // length + 4)
+    details = card_details(made, own.scrub)
+    for start in range(0, length - 16, 16):
+        assert long_token[start : start + 16] not in details.description

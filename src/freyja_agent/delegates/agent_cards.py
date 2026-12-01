@@ -44,7 +44,8 @@ TAG_LIMIT = 50
 # the longest address that could start inside it.
 # Feature 006: room for a whole token, of up to 4,096 characters and in its longest encoded
 # form, past the kept length, so no part of one is cut away from what removes it (FR-021).
-_CLEANED = TEXT_LIMIT + 3 * 4096
+_MARGIN = 3 * 4096
+_CLEANED = TEXT_LIMIT + _MARGIN
 
 CardCode = Literal[
     "no_answer",
@@ -437,6 +438,26 @@ async def _card_body(http: httpx.AsyncClient, url: str) -> bytes | CardProblem:
         await response.aclose()
 
 
+def _cleaned_head(value: str, scrub: Callable[[str], str]) -> tuple[str, bool]:
+    """The start of ``value``, cleaned, long enough to keep ``TEXT_LIMIT`` characters of,
+    and holding no part of an address or a token a cut split.
+
+    Only a head of the text is cleaned, so a long text costs little. What the cut split
+    stands at the end of the cleaned head, within its last ``_MARGIN`` characters, and is
+    dropped. Each address or token cleaned away before it shortens the text, so when too
+    little is left, a longer head is cleaned, up to the whole text, which has no cut
+    (FR-021; convergence, T110). Says too whether the text was cut.
+    """
+    size = _CLEANED
+    while True:
+        if len(value) <= size:
+            return scrub(value), False
+        clean = scrub(value[:size])
+        if len(clean) - _MARGIN >= TEXT_LIMIT:
+            return clean[: len(clean) - _MARGIN], True
+        size *= 2
+
+
 def card_details(card: AgentCard, scrub: Callable[[str], str]) -> AgentCardSummary:
     """The details of ``card`` as they are kept and shown: cleaned of addresses, then cut.
 
@@ -450,10 +471,8 @@ def card_details(card: AgentCard, scrub: Callable[[str], str]) -> AgentCardSumma
         nonlocal cut
         # A text is the agent's, of any length up to the card's megabyte: only the part that
         # can reach the kept text is cleaned. A NUL cannot be stored, and is dropped.
-        if len(value) > _CLEANED:
-            cut = True
-            value = value[:_CLEANED]
-        value = scrub(value.replace("\x00", ""))
+        value, was_cut = _cleaned_head(value.replace("\x00", ""), scrub)
+        cut = cut or was_cut
         if len(value) > TEXT_LIMIT:
             cut = True
             return value[:TEXT_LIMIT]

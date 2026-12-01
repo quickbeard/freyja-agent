@@ -377,7 +377,9 @@ def test_a_very_long_text_is_cut_without_being_cleaned_whole() -> None:
     kept = card_details(stub_card("stub", description=description), scrub)
     assert time.monotonic() - began < 2
     # Since feature 006: the kept length and room for the longest token, encoded (FR-021).
-    assert max(scrubbed) <= 2000 + 3 * 4096
+    # Since convergence (T110): a longer head when cleaning shortened the first too much,
+    # here twice as long, as each address is longer than what stands in for it.
+    assert max(scrubbed) <= 2 * (2000 + 3 * 4096)
     assert len(kept.description) == 2000
     assert "8101" not in kept.description
     assert kept.cut is True

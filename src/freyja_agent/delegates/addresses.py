@@ -46,7 +46,8 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 # only the part that is a known address's path is taken, and its query and fragment after
 # it, and the rest is put back, so a full stop or a bracket that ends a sentence is never
 # taken for a part of the path.
-_HOST = r"\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]+"
+# A name may hold an underscore, as an agent host may (convergence, T092).
+_HOST = r"\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.\-]+"
 _PATH = r"(?:[/?#][^\s\"'<>]*)?"
 # With its scheme: ``http://127.0.0.1:9998/a``, and ``http://localhost/a`` on a default port.
 _URL = re.compile(
@@ -59,7 +60,7 @@ _URL = re.compile(
 # before the host does not make it another host: text an agent writes about itself may name
 # its address after a scheme of its own.
 _HOST_AND_PORT = re.compile(
-    rf"(?<![A-Za-z0-9.\-])(?P<host>{_HOST}):(?P<port>\d{{1,5}})(?!\d|\.\d)(?P<path>{_PATH})"
+    rf"(?<![A-Za-z0-9_.\-])(?P<host>{_HOST}):(?P<port>\d{{1,5}})(?!\d|\.\d)(?P<path>{_PATH})"
 )
 # As the operating system names a connection: ``('127.0.0.1', 9998)``, ``('::1', 9998, 0, 0)``.
 _PAIR = re.compile(r"\(\s*'(?P<host>[^']{1,255})'\s*,\s*(?P<port>\d{1,5})(?:\s*,\s*\d+)*\s*\)")
@@ -223,9 +224,9 @@ class AddressScrubber:
         parts = []
         if names:
             parts.append(
-                r"(?<![A-Za-z0-9.\-])(?:"
+                r"(?<![A-Za-z0-9_.\-])(?:"
                 + "|".join(re.escape(host) for host in names)
-                + r")(?::[0-9]{1,5}(?![0-9]))?(?![A-Za-z0-9\-]|\.[A-Za-z0-9])"
+                + r")(?::[0-9]{1,5}(?![0-9]))?(?![A-Za-z0-9_\-]|\.[A-Za-z0-9_])"
             )
         if sixes:
             parts.append(

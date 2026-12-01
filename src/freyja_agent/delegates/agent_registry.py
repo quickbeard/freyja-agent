@@ -45,7 +45,7 @@ from freyja_agent.delegates.a2a_agents import (
     log_connected,
     read_card_at,
 )
-from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
+from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, TokenScrubber, scrub_about_agents
 from freyja_agent.delegates.agent_cards import AgentCardSummary, CardError, CardProblem, cleaned
 from freyja_agent.delegates.agent_tokens import (
     TokenUnreadableError,
@@ -237,6 +237,7 @@ class AgentRegistry:
             )
             for name, config in self._configs.items()
         )
+        await self._clean_kept_cards()
         revision = await self._saved.revision()
         made = self._make(revision, await self._saved.list_agents(), AgentSet(), await self._auto())
         # All at once, each within the startup limit, so any number of agents that are down
@@ -367,6 +368,13 @@ class AgentRegistry:
                 before = replaced.get(record.ref)
                 if before is not None:
                     link.credential = before.credential
+                    if before.credential == "bearer" and token is None and withheld is None:
+                        # The token was removed from an agent whose card asks for one: it is
+                        # listed as unusable at once, with nothing read (US3-AC7), and
+                        # warned about, naming the agent alone (FR-027).
+                        missing = CardProblem.of("credential_missing")
+                        link.note_problem(missing)
+                        logger.warning("Agent %s cannot be used: %s", record.name, missing.message)
             else:
                 # The kept details may have been replaced by a check (FR-015).
                 link.card = details
@@ -388,6 +396,36 @@ class AgentRegistry:
             not_in_use=tuple(not_in_use),
             records=in_use,
         )
+
+    async def _clean_kept_cards(self) -> None:
+        """Clean each saved agent's kept card details of its own stored token, once at a
+        start: a build before feature 006's convergence could keep a card that repeats it,
+        and an agent not in use has no link whose token cleans what is shown (Constitution
+        IV, FR-020; convergence, T111). A token that cannot be read is left, and a write that
+        fails is logged naming the agent alone."""
+        for record in await self._saved.list_agents():
+            if record.token_encrypted is None:
+                continue
+            try:
+                token = decrypt_token(record.token_encrypted, self._secret)
+            except TokenUnreadableError:
+                continue
+            own = TokenScrubber()
+            own.set([token.get_secret_value()], group="agents")
+            kept = AgentCardSummary.from_dict(record.card)
+            clean = cleaned(kept, own.scrub)
+            if clean is kept:
+                continue
+            try:
+                await self._saved.replace_card(
+                    record.id, record.link_key, clean.to_dict(), expected=record.card
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Agent %s: its card details were not cleaned: %s",
+                    record.name,
+                    type(exc).__name__,
+                )
 
     def _token_of(self, record: SavedAgentRecord) -> tuple[SecretStr | None, CardProblem | None]:
         """The token a saved agent's new link presents, or why it has none it can present
