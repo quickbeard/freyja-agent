@@ -14,8 +14,11 @@ root of the repository.
 - `fakes.py` holds the scripted chat model, a labelled one that
   can hold a call open, and the test model factory;
 
-- `nowhere.py` what the three proofs
-  that no key and no agent address gets out share;
+- `nowhere.py` what the proofs
+  that no key, token, and agent address gets out share, and, for feature 006, the one drive
+  of every route of the Agents section and every kind of run with a token-holding agent of
+  each kind beside a named caller (`drive_everything`), and the two log levels each proof
+  runs at (`LEVELS`, `logging_at`);
 
 - `llm_stub.py` the stand-in model
   endpoint, OpenAI-compatible, which the suite reaches through the real client, and whose
@@ -70,6 +73,14 @@ root of the repository.
   `test_telemetry_requests.py`, the requests and a run under its request,
   `test_telemetry_waiting.py`, the work that waits, and `test_telemetry_nowhere.py`, the
   proof that none of it is content;
+
+- the tests of feature 006, agents on other machines with a credential, are
+  `test_agent_hosts.py`, the agent hosts, `test_agent_transport.py`, where a connection may
+  go and the machine's trust, `test_agents_remote.py`, remote agents through the routes and
+  the registry, `test_agent_credentials.py`, what a card asks for,
+  `test_agent_credentials_wire.py`, when and where a token is sent, `test_agent_refusals.py`,
+  a refused token and each fixed reason, `test_agent_tokens_api.py`, saved agents' tokens
+  through the routes, and `test_agent_tokens_nowhere.py`, the proof that no token gets out;
 
 - `integration/` holds the Postgres tests, skipped unless
   `FREYJA_TEST_DATABASE_URI` is set.

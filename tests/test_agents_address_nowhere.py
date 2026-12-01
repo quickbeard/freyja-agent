@@ -31,12 +31,17 @@ work, switched, moved, removed, and saved again under ``127.0.0.1``, beside a sa
 is not in use. Each part notes the routes it drove and the refusals it got, and the check at
 the end of the file fails when a route of ``api/agents.py``, or a refusal code that
 ``contracts/openapi.yaml`` gives a route, is driven by no part.
+
+Feature 006 adds parts 6 to 9: agents at remote addresses (6), the reasons an agent cannot be
+used (7), the refusals of a token (8), and everything together (9), the drive the token proof
+searches too (``drive_everything`` in ``tests/nowhere.py``). Every part that logs is run with
+the log at DEBUG and at INFO (T083), with Freyja's own loggers lowered once the app has
+started (``logging_at``).
 """
 
 import contextlib
 import itertools
 import json
-import logging
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -55,14 +60,23 @@ from freyja_agent.delegates.agent_transport import CheckedTransport
 from tests.a2a_stub import StubAgent, make_stub, stub_card
 from tests.asgi_stream import StreamingASGITransport
 from tests.conftest import TEST_SECRET, A2aApp, ServerApp
-from tests.fakes import ScriptedChatModel
+from tests.fakes import FakeClock, ScriptedChatModel
 from tests.nowhere import (
+    DRIVE_DESK_PORT,
+    DRIVE_HELPER_URL,
+    DRIVE_HOST,
+    DRIVE_MOVED_URL,
+    DRIVE_PORTS,
+    DRIVE_UNLISTED_PORT,
     KEY,
+    LEVELS,
     NEW_KEY,
     Seen,
     addresses,
+    drive_everything,
     found,
     kept,
+    logging_at,
     no_address,
     no_host,
     strings,
@@ -198,11 +212,13 @@ def put(made: A2aApp, url: str, stub: StubAgent) -> Naming:
     return transport
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_nothing_the_service_returns_streams_keeps_or_logs(
     make_a2a_app: Callable[..., A2aApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    level: int,
 ) -> None:
     model = ScriptedChatModel(
         script=[
@@ -228,7 +244,11 @@ def test_an_address_is_in_nothing_the_service_returns_streams_keeps_or_logs(
     answers: list[Any] = []
     refusals: list[str] = []
 
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         watch(client, 1)
         seen = Seen(client, sse_events)
 
@@ -395,8 +415,12 @@ FAR_TALK = (
 )
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_a_remote_address_and_its_host_are_in_nothing_outside_the_agents_answers(
-    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    level: int,
 ) -> None:
     model = ScriptedChatModel(
         script=[
@@ -420,7 +444,11 @@ def test_a_remote_address_and_its_host_are_in_nothing_outside_the_agents_answers
     answers: list[Any] = []
     refusals: list[str] = []
 
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         watch(client, 6)
         seen = Seen(client, sse_events)
 
@@ -505,11 +533,13 @@ REASON_PORTS = {
 }
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_no_refusal_and_no_line_about_an_agent_that_cannot_be_used(
     make_a2a_app: Callable[..., A2aApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
+    level: int,
 ) -> None:
     def call(tool: str, call_id: str, **args: Any) -> AIMessage:
         return AIMessage(content="", tool_calls=[{"id": call_id, "name": tool, "args": args}])
@@ -563,7 +593,11 @@ def test_an_address_is_in_no_refusal_and_no_line_about_an_agent_that_cannot_be_u
         made.transports["forged"] = Through(
             CheckedTransport(inner=Dialler(port), resolve=signed_by_none)
         )
-        with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+        with (
+            caplog.at_level(level),
+            TestClient(made.app) as client,
+            logging_at(caplog, level),
+        ):
             seen = Seen(client, sse_events)
             held = seen.stream("/threads/w-1/runs", {"message": "Hold."}, debug="true")
             assert held[-1] == ("end", {"status": "completed"})
@@ -686,8 +720,12 @@ CHECKED_CODES = [
 ]
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_nothing_a_check_returns_or_logs(
-    make_a2a_app: Callable[..., A2aApp], sse_events: Any, caplog: pytest.LogCaptureFixture
+    make_a2a_app: Callable[..., A2aApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    level: int,
 ) -> None:
     desk = make_stub("desk", card=stub_card("desk", description=saying()))
     helper = make_stub("helper", card=stub_card("helper", description=saying()))
@@ -703,7 +741,11 @@ def test_an_address_is_in_nothing_a_check_returns_or_logs(
     refusals: list[str] = []
     answers: list[Any] = []
 
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         watch(client, 2)
         seen = Seen(client, sse_events)
         added = client.post("/agents", json={"name": "helper", "url": CHECKED_URL})
@@ -806,11 +848,13 @@ SAVED_FIRST = (
 )
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_nothing_a_change_of_the_approval_choice_returns_or_causes(
     make_a2a_app: Callable[..., A2aApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    level: int,
 ) -> None:
     model = ScriptedChatModel(
         script=[
@@ -836,7 +880,11 @@ def test_an_address_is_in_nothing_a_change_of_the_approval_choice_returns_or_cau
     answers: list[Any] = []
     refusals: list[str] = []
 
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         watch(client, 3)
         seen = Seen(client, sse_events)
 
@@ -1003,11 +1051,13 @@ def naming(*ports: int) -> str:
     )
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_nothing_a_move_or_a_removal_returns_or_causes(
     make_a2a_app: Callable[..., A2aApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    level: int,
 ) -> None:
     model = ScriptedChatModel(
         script=[
@@ -1030,7 +1080,11 @@ def test_an_address_is_in_nothing_a_move_or_a_removal_returns_or_causes(
     answers: list[Any] = []
     refusals: list[str] = []
 
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         watch(client, 4)
         seen = Seen(client, sse_events)
 
@@ -1245,11 +1299,13 @@ def every_way(port: int) -> str:
     return "Reach me at " + ", or ".join(form.format(port) for form in forms) + " today."
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_nothing_one_journey_through_every_route_returns_or_causes(
     make_a2a_app: Callable[..., A2aApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    level: int,
 ) -> None:
     model = ScriptedChatModel(
         script=[
@@ -1306,7 +1362,11 @@ def test_an_address_is_in_nothing_one_journey_through_every_route_returns_or_cau
     answers: list[Any] = []
     refusals: list[str] = []
 
-    with caplog.at_level(logging.DEBUG), TestClient(made.app) as client:
+    with (
+        caplog.at_level(level),
+        TestClient(made.app) as client,
+        logging_at(caplog, level),
+    ):
         watch(client, 5)
         seen = Seen(client, sse_events)
 
@@ -1520,11 +1580,13 @@ def token_talk(url: str) -> str:
     return f"Reach me at {url}/a2a, localhost:{port}, or [::1]:{port}."
 
 
+@pytest.mark.parametrize("level", LEVELS)
 def test_an_address_is_in_no_refusal_of_a_token(
     make_a2a_app: Callable[..., A2aApp],
     make_a2a_server_app: Callable[..., ServerApp],
     sse_events: Any,
     caplog: pytest.LogCaptureFixture,
+    level: int,
 ) -> None:
     def talkative(name: str, url: str, **options: Any) -> StubAgent:
         return make_stub(name, card=stub_card(name, description=token_talk(url)), **options)
@@ -1547,9 +1609,9 @@ def test_an_address_is_in_no_refusal_of_a_token(
     refusals: list[str] = []
     texts: list[str] = []
 
-    with caplog.at_level(logging.DEBUG):
+    with caplog.at_level(level):
         for made, url in ((unsecured, TOKEN_URL), (guarded, CALLERS_URL)):
-            with TestClient(made.app) as client:
+            with TestClient(made.app) as client, logging_at(caplog, level):
                 watch(client, 8)
                 seen = Seen(client, sse_events)
 
@@ -1608,6 +1670,85 @@ def test_an_address_is_in_no_refusal_of_a_token(
     for answer in answers:
         assert set(addresses(answer)) <= {TOKEN_URL, CALLERS_URL}
         no_address(strings(answer, but="url"), *TOKEN_PORTS)
+
+
+# Part 9 (feature 006, T081): everything together. The drive the token proof searches
+# (``tests/nowhere.py``, ``drive_everything``): an environment agent holding a token and a
+# saved agent holding another, both at the recognizable host, through every route of the
+# Agents section, with refusals, checks, a change of the token, its removal, a move, runs
+# that complete, pause, and fail, an agent that refuses its token, a console run, a pending
+# task's progress, and a caller's thread. The saved agent's address is found only in `url`
+# of an Agents answer, the environment agent's and a refused add's nowhere, and the host by
+# itself nowhere outside those `url`s: not in an answer, a stream, a thread, the list of
+# threads, telemetry, or any line logged.
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_an_address_and_its_host_are_in_nothing_one_drive_through_everything_gives(
+    make_a2a_server_app: Callable[..., ServerApp],
+    sse_events: Any,
+    caplog: pytest.LogCaptureFixture,
+    clock: FakeClock,
+    level: int,
+) -> None:
+    drove = drive_everything(
+        make_a2a_server_app,
+        sse_events,
+        caplog,
+        clock,
+        level,
+        watching=lambda client: watch(client, 9),
+    )
+
+    # What was driven happened: every kind of run, each with its agent.
+    assert [kind for kind, _ in (events[-1] for events in drove.events.values())] == [
+        "end",
+        "interrupt",
+        "end",
+        "end",
+        "error",
+        "end",
+        "end",
+    ]
+    assert len(drove.desk.record.messages) == 3 and len(drove.helper.record.messages) == 2
+    assert [m.text for m in drove.moved.record.messages] == ["For the caller."]
+    assert drove.caller_task.state == "completed"
+    assert len(drove.refusals) == 16
+    assert any(
+        line.startswith("Agent desk refused a request (message): ") for line in drove.messages
+    )
+    assert any(record.name == "httpx" for record in caplog.records)
+    assert drove.captured.spans(), "telemetry recorded nothing"
+
+    # Outside the Agents answers: every answer and stream, the A2A routes' and the list of
+    # threads' included, every refusal, every thread as the checkpointer keeps it, telemetry,
+    # and every line logged, as it was written and formatted now, with its arguments.
+    outside = {
+        "answers and streams": drove.seen.texts,
+        "the Agents refusals": drove.refusals,
+        "the checks": [json.dumps(check) for check in drove.checks.values()],
+        "the checkpointer": drove.in_threads,
+        "telemetry": drove.captured.texts(),
+        "the log as it was written": drove.written,
+        "the log": drove.logged,
+        "the log's messages": drove.messages,
+    }
+    for where, texts in outside.items():
+        assert texts, f"nothing was searched in {where}"
+        no_host(texts, DRIVE_HOST)
+        no_address(texts, *DRIVE_PORTS)
+
+    # An answer of the Agents routes holds the saved agent's address in `url`, as it was
+    # kept, and in nothing else. The environment agent's, and the refused add's, are in no
+    # part of any.
+    assert {url for answer in drove.answers for url in addresses(answer)} == {
+        DRIVE_HELPER_URL,
+        DRIVE_MOVED_URL,
+    }
+    for answer in drove.answers:
+        no_host(strings(answer, but="url"), DRIVE_HOST)
+        no_address(strings(answer, but="url"), *DRIVE_PORTS)
+        no_address([json.dumps(answer)], DRIVE_DESK_PORT, DRIVE_UNLISTED_PORT)
 
 
 # What each route refuses with, by contracts/openapi.yaml: `invalid` stands for a 422, and
@@ -1708,7 +1849,7 @@ def test_the_table_of_refusals_is_the_contract_s() -> None:
 def test_every_route_and_every_refusal_of_the_agents_section_is_driven_by_a_part() -> None:
     """The proof is complete only when each route was asked, and each refusal the contract
     gives a route was got, by one of the parts above, whose answers they then search."""
-    if {1, 2, 3, 4, 5, 6, 8} != PARTS_RUN:
+    if {1, 2, 3, 4, 5, 6, 8, 9} != PARTS_RUN:
         pytest.skip("the parts of the proof did not all run in this session")
     asked = {(method, route) for method, route, _code in DRIVEN}
     assert asked == set(CONTRACT)

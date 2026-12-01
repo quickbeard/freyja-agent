@@ -571,3 +571,55 @@ Each fix's test was shown failing without the fix.
   - with another `FREYJA_SECRET_KEY` the service started, read only the card, and listed the agent with `credential_unreadable`; removing the token cleared the hint.
 - Each change of the token was logged by the agent's name alone, and the FR-019 warning each time a link was made with it. No log held either token or the host's address.
 - The quickstart held as written. `pnpm dev` answers the browser at `localhost`, not `127.0.0.1`, whose requests to its development resources it blocks; the quickstart names neither.
+
+### Request 5 (2026-11-30): the proofs over everything, the quickstart walked, the documents read
+
+**Names chosen:**
+- `tests/nowhere.py`:
+  - `drive_everything`, the one drive the token proof and the address proof share;
+  - `LEVELS` and `logging_at`, which lowers the service's logger after the application starts;
+  - `CALLER_KEY`, the caller's token.
+- The address proof's part 9.
+
+**What the proofs found (T083):**
+- No token, no address, and no remote host got out, in any of the four proofs, at DEBUG or at INFO.
+- Each proof was shown to catch a leak: the token proof and the index proof fail with the token scrubber switched off, and the index proof with the host scrubber off. This was done with a plugin kept outside the repository; nothing of the service was changed.
+- One thing about the proofs themselves. Their runs "at DEBUG" never captured the service's own debug lines: `configure_logging` raises the `freyja_agent` logger to INFO when the application starts, after `caplog.at_level` was entered. `logging_at` lowers it after startup, as `test_a2a_progress.py` already did. Nothing new was found with it lowered; the service writes two debug lines.
+
+**What the walk of the whole quickstart found (T084)**, on `freyja_check_006` from an environment file of its own, with a stand-in collector receiving the telemetry:
+- Sections 1 to 4 held, in order. The console's steps of section 3 were walked in request 4; here section 3 was walked through the API.
+- In section 4, no token and no host were in:
+  - the log;
+  - `GET /threads`, or any thread's state;
+  - any run's stream;
+  - the 15,940 bytes the collector received.
+
+  The host was only in `url` of the saved agent in `GET /agents`.
+- **One gap no test covered**, in section 2, step 3. An agent with no token whose card asks for one was listed as unreachable with `credential_missing` and read only its card, as it should be, but its `credential` was null, where FR-022 and the contract give what the card asked for: `bearer`.
+  - Cause: `read_card` refused the card for the missing token before the link noted what it asks for.
+  - The link now reads the card whatever the token and decides itself, once it has noted what the card asks for. `test_what_a_card_asks_for_is_known_when_it_asks_for_a_token_none_is_configured_for`, shown failing first.
+  - With it, a card that asks for a token and also accepts no text, or offers no JSON-RPC interface, gives that reason before `credential_missing`.
+
+**The documents read against the code (T085, T086):**
+- `FREYJA_SECRET_KEY` was described as protecting LLM keys alone, in `.env.example`, the README's Configuration table, `docs/models.md`, and `src/freyja_agent/AGENTS.md`. Each now names saved agents' tokens too.
+- `tests/AGENTS.md` now names feature 006's test files, and the shared drive of `nowhere.py`.
+- Every setting is in `.env.example` and in the README's table.
+- The 003 configuration contract, the 005 `openapi.yaml`, and `contracts/agents-api.md` agree with the routes as built.
+
+**Coverage against T001 (T087):**
+- The service: 92.27% then, 92.55% now without the Postgres tests, and 97.09% with them.
+- The web app: 97.57%, 94.18%, 97.38%, and 98.1% then; 97.6%, 94.36%, 97.47%, and 98.17% now.
+- No floor was raised: that waits for the owner's word.
+
+**Every gate on the finished branch (T088):**
+- `pre-commit run --all-files`: passed, changing nothing.
+- `pnpm test:e2e` in both browsers: 350 passed.
+- The Postgres tests on `freyja_test_remote`: 3,086 passed.
+- Semgrep: no finding. Trivy over the source: exit 0.
+- The service's image, built with `--network host`: Trivy found no HIGH or CRITICAL vulnerability. In the image, `ssl.create_default_context()` and the service's `trusted_context()` each load the image's 118 authorities.
+
+**Built differently (T089):**
+1. **A third recognizable token.** The caller of the drive holds `sk-recognizable-key-0003`, since an agent's token may not equal a caller's. It has the shape `.gitleaks.toml` already lets through, as `PROFILE_KEY` and the A2A proof's wrong token on `main` do.
+2. **Who wrote what.** Two agents of this session wrote T080 and T081, and T082, on files of their own.
+3. **T090** drops `freyja_test_remote` once this request is merged, and is left until then.
+4. **T045**, request 2's review, which plan.md records, was left unchecked in `tasks.md` by request 2 and is marked here.

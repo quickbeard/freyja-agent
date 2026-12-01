@@ -400,10 +400,10 @@ class AgentLink:
         so that ``connect`` raises its own error outside the handling of this one."""
         try:
             if card is None:
-                # A stored token that cannot be presented is still a token the agent has:
-                # its reason, not ``credential_missing``, is the one given below.
-                has_token = self.token is not None or self.withheld is not None
-                card = await read_card(self._http, self.config.url, limit=left, has_token=has_token)
+                # Whether a token can be presented is decided below, once what the card asks
+                # for is noted, so it is known also of a card the agent cannot be used with
+                # (FR-022): ``credential_missing``, or a stored token's own reason.
+                card = await read_card(self._http, self.config.url, limit=left, has_token=True)
             # What the card asks for is decided at every reading (FR-015), also of a card a
             # caller handed over, and the token is given to the client only when it asks.
             credential = card_credential(card)

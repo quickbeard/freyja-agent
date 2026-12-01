@@ -12,7 +12,7 @@ The keys of saved profiles are stored encrypted under `FREYJA_SECRET_KEY`, a Fer
 echo "FREYJA_SECRET_KEY=$(uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
 ```
 
-Without it the service starts and the environment's profile works as before, but saving a profile is refused with `409` and code `secret_not_configured`. A value that is not a Fernet key stops startup with an error that names the setting, `secret_key`, and not its value. Every instance that shares a database needs the same value. After the secret changes, each saved profile is listed as not usable, with `unusable_reason` `key_unreadable`, until its key is entered again.
+Without it the service starts and the environment's profile works as before, but saving a profile is refused with `409` and code `secret_not_configured`. A value that is not a Fernet key stops startup with an error that names the setting, `secret_key`, and not its value. Every instance that shares a database needs the same value. After the secret changes, each saved profile is listed as not usable, with `unusable_reason` `key_unreadable`, until its key is entered again. The same secret protects the tokens of saved agents (see [A saved agent's token](agents.md#a-saved-agents-token)).
 
 ## List, add, and activate
 
