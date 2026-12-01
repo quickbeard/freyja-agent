@@ -898,3 +898,88 @@ describe("AgentCard, its own mode", () => {
     }
   });
 });
+
+// Feature 006, request 4 (T064): the token and what the card asks for.
+
+describe("AgentCard, a token", () => {
+  const tokenLines = () =>
+    screen.queryByRole("list", { name: "Token" })?.textContent ?? "";
+
+  it("shows a token by its last four characters, and never more", () => {
+    render(
+      <AgentCard agent={agent({ token_hint: "0001", credential: "bearer" })} />,
+    );
+    expect(screen.getByText("Token ends in 0001")).toBeTruthy();
+    expect(screen.getByText("Asks for a token")).toBeTruthy();
+    expect(screen.queryByText(/Token not used/)).toBeNull();
+  });
+
+  it("shows an environment agent's hint too, with no Edit", () => {
+    render(
+      <AgentCard
+        agent={{ ...HELLO, token_hint: "0002", credential: "bearer" }}
+      />,
+    );
+    expect(screen.getByText("Token ends in 0002")).toBeTruthy();
+    expect(screen.getByText("Asks for a token")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
+  it("says a token is not used when the card asks for no credential", () => {
+    render(
+      <AgentCard agent={agent({ token_hint: "0001", credential: "none" })} />,
+    );
+    expect(screen.getByText("Token ends in 0001")).toBeTruthy();
+    expect(
+      screen.getByText("Token not used: the agent asks for no credential"),
+    ).toBeTruthy();
+    expect(screen.queryByText("Asks for a token")).toBeNull();
+  });
+
+  it("says the card asks for a token when none is configured", () => {
+    render(
+      <AgentCard agent={agent({ token_hint: null, credential: "bearer" })} />,
+    );
+    expect(tokenLines()).toBe("Asks for a token");
+  });
+
+  it.each([
+    [
+      "no token, a card that asks for none",
+      { token_hint: null, credential: "none" as const },
+    ],
+    ["no token, a card not read yet", { token_hint: null, credential: null }],
+    ["a service older than the feature", {}],
+    [
+      "another kind of credential",
+      { token_hint: null, credential: "other" as const },
+    ],
+  ])("says nothing of a token for %s", (_what, values) => {
+    render(<AgentCard agent={agent(values)} />);
+    expect(screen.queryByRole("list", { name: "Token" })).toBeNull();
+    expect(screen.queryByText(/token/i)).toBeNull();
+  });
+
+  it.each([
+    "The agent asks for a bearer token, and none is configured for it.",
+    "The agent asks for a kind of credential Freyja does not have.",
+    "The agent refused the credential Freyja presented.",
+    "The agent's stored token cannot be read with the current FREYJA_SECRET_KEY; enter it again or remove the agent.",
+    "The agent's stored token is one this deployment accepts from a caller; enter another.",
+  ])("shows the reason as text: %s", (reason) => {
+    render(
+      <AgentCard
+        agent={agent({
+          state: "unreachable",
+          reason,
+          token_hint: "0001",
+          credential: "bearer",
+        })}
+      />,
+    );
+    const warning = screen.getByRole("note", { name: "Warning" });
+    expect(within(warning).getByText(reason).tagName).toBe("P");
+    // A saved agent that cannot be used for its token can still be edited, to enter one.
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+  });
+});

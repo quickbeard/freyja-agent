@@ -556,8 +556,8 @@ A card that asks for any credential is still refused as today: no token exists y
 
 ### Tests for User Story 3
 
-- [ ] T061 [P] [US3] Extend `tests/test_migrations.py` with `RELEASED[3]` and the no-other-module check. Extend `tests/integration/test_migrations_postgres.py` to apply migration 3 to a database at migration 2 with saved agents, which keep their rows with `token_version` 0.
-- [ ] T062 [P] [US3] Extend `tests/test_saved_agent_store.py` and `tests/integration/test_saved_agents_postgres.py` with the token transitions of data-model.md, each moving `token_version`, `version`, and the revision, and giving up no task:
+- [X] T061 [P] [US3] Extend `tests/test_migrations.py` with `RELEASED[3]` and the no-other-module check. Extend `tests/integration/test_migrations_postgres.py` to apply migration 3 to a database at migration 2 with saved agents, which keep their rows with `token_version` 0.
+- [X] T062 [P] [US3] Extend `tests/test_saved_agent_store.py` and `tests/integration/test_saved_agents_postgres.py` with the token transitions of data-model.md, each moving `token_version`, `version`, and the revision, and giving up no task:
   - enter;
   - replace;
   - remove;
@@ -568,7 +568,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - a stale version: refused.
 
   The Postgres tests run the same under two pools.
-- [ ] T063 [P] [US3] Write `tests/test_agent_tokens_api.py` (FR-008 to FR-011, FR-019, FR-020, FR-022, FR-027).
+- [X] T063 [P] [US3] Write `tests/test_agent_tokens_api.py` (FR-008 to FR-011, FR-019, FR-020, FR-022, FR-027).
   - **POST with a token** gives `token_hint` `0001`. The stand-in receives it on the next run's hand-off.
   - **POST without a token for a card that asks for one** gives 409 `agent_unusable`, reason `credential_missing`, and saves nothing.
   - **PATCH**:
@@ -594,7 +594,7 @@ A card that asks for any credential is still refused as today: no token exists y
   - **Warnings and logs**: a remote `http` agent saved with a token logs the FR-019 warning. Adding, replacing, and removing log lines name the agent only.
   - **Other origins**: requests from another origin are refused on every route as before.
   - **`CONTRACT`** in `tests/test_agents_address_nowhere.py` gains the new codes.
-- [ ] T064 [P] [US3] Extend `web/__tests__/lib/agents.test.ts`, `web/__tests__/components/agents/agent-form.test.tsx`, and `web/__tests__/components/agents/agent-card.test.tsx` (FR-010, FR-011, FR-019, FR-022, R14).
+- [X] T064 [P] [US3] Extend `web/__tests__/lib/agents.test.ts`, `web/__tests__/components/agents/agent-form.test.tsx`, and `web/__tests__/components/agents/agent-card.test.tsx` (FR-010, FR-011, FR-019, FR-022, R14).
   - **The form's field**:
     - is a password field with autocomplete off, empty when opened;
     - shows "Leave empty to keep the stored token" or "Enter the token again";
@@ -611,36 +611,36 @@ A card that asks for any credential is still refused as today: no token exists y
 
 ### Implementation for User Story 3
 
-- [ ] T065 [US3] Append migration 3 to `MIGRATIONS` in `src/freyja_agent/runtime/migrations.py`, as data-model.md gives it: `token_encrypted text`, `token_hint text`, `token_version integer NOT NULL DEFAULT 0`. Add its checksum to `RELEASED`.
-- [ ] T066 [US3] Add to `src/freyja_agent/delegates/agent_tokens.py` (R8):
+- [X] T065 [US3] Append migration 3 to `MIGRATIONS` in `src/freyja_agent/runtime/migrations.py`, as data-model.md gives it: `token_encrypted text`, `token_hint text`, `token_version integer NOT NULL DEFAULT 0`. Add its checksum to `RELEASED`.
+- [X] T066 [US3] Add to `src/freyja_agent/delegates/agent_tokens.py` (R8):
   - `encrypt_token` and `decrypt_token` over `llm/secrets.py`'s `encrypt` and `decrypt`;
   - `TokenSecretMissing` and `TokenUnreadable`, with their own sentences, naming the token and `FREYJA_SECRET_KEY`.
-- [ ] T067 [US3] Extend `SavedAgentRecord`, the store protocol, and both stores in `src/freyja_agent/runtime/saved_agents.py`.
+- [X] T067 [US3] Extend `SavedAgentRecord`, the store protocol, and both stores in `src/freyja_agent/runtime/saved_agents.py`.
   - The record gains `token_encrypted`, `token_hint`, `token_version`, and `link_key`.
   - `add` and `change` take a token argument with three states: keep, set ciphertext and hint, remove.
   - A move of scheme, host, or port clears it unless one is given, in the same transaction (FR-011).
   - A token change alone moves `version` and the revision. SQL is composed with `sql` and marked.
-- [ ] T068 [US3] In `src/freyja_agent/delegates/agent_registry.py`:
+- [X] T068 [US3] In `src/freyja_agent/delegates/agent_registry.py`:
   - key kept links by `link_key`;
   - decrypt a saved agent's token when a link is made, adding it to the `agents` group;
   - give a link that cannot decrypt the problem `credential_unreadable`, and one equal to a caller's `credential_is_callers`, each with no token.
-- [ ] T069 [US3] In `src/freyja_agent/api/schemas.py`:
+- [X] T069 [US3] In `src/freyja_agent/api/schemas.py`:
   - `AgentCreate.token` (optional);
   - `AgentUpdate.token`, where left out keeps, a string replaces, and `null` removes. Both are `SecretStr`, with `TOKEN`'s rule and `hide_input_in_errors`.
-- [ ] T070 [US3] In `src/freyja_agent/api/agents.py`:
+- [X] T070 [US3] In `src/freyja_agent/api/agents.py`:
   - encrypt and pass the token to the store;
   - refuse with `secret_not_configured`, `token_not_allowed`, and `invalid`;
   - fill `token_hint` and `credential` for saved agents;
   - log the FR-027 lines and the FR-019 warning;
   - write the additions into `specs/005-web-delegate-agents/contracts/openapi.yaml`, marked "Added by feature 006".
-- [ ] T071 [P] [US3] In `web/lib/agents.ts`, `NewAgent.token?: string` and `AgentChange.token?: string | null`.
-- [ ] T072 [US3] In `web/components/agents/agent-form.tsx`, add:
+- [X] T071 [P] [US3] In `web/lib/agents.ts`, `NewAgent.token?: string` and `AgentChange.token?: string | null`.
+- [X] T072 [US3] In `web/components/agents/agent-form.tsx`, add:
   - the token field;
   - Remove token;
   - the clear-text confirmation;
   - the move confirmation's kept or discarded sentence (R14).
-- [ ] T073 [P] [US3] In `web/components/agents/agent-card.tsx`, show the token's hint, whether the agent asks for a token, "Token not used", and the reasons.
-- [ ] T074 [US3] Write `web/e2e/agents-token.spec.ts`, extending `web/e2e/api.ts` with agents that have tokens and the new sentences. Cover:
+- [X] T073 [P] [US3] In `web/components/agents/agent-card.tsx`, show the token's hint, whether the agent asks for a token, "Token not used", and the reasons.
+- [X] T074 [US3] Write `web/e2e/agents-token.spec.ts`, extending `web/e2e/api.ts` with agents that have tokens and the new sentences. Cover:
   - adding a remote agent with a token, through the clear-text confirmation;
   - the card's hint;
   - replacing the token;
@@ -653,14 +653,14 @@ A card that asks for any credential is still refused as today: no token exists y
   - for User Story 4, no text of the page holds a token beyond its hint after each of the above.
 
   Run it in Chromium and Firefox.
-- [ ] T075 [US3] Update `docs/agents.md` and `docs/web-console.md` for tokens in the console. Update `web/README.md`'s list of end-to-end specs.
-- [ ] T076 [US3] Run the whole suite, `pnpm test:coverage`, `pnpm test:e2e`, and the Postgres tests against `freyja_test_remote`, including `tests/integration/test_migrations_postgres.py`.
-- [ ] T077 [US3] Have an independent reviewer read the diff as the standing rules give it. Ask:
+- [X] T075 [US3] Update `docs/agents.md` and `docs/web-console.md` for tokens in the console. Update `web/README.md`'s list of end-to-end specs.
+- [X] T076 [US3] Run the whole suite, `pnpm test:coverage`, `pnpm test:e2e`, and the Postgres tests against `freyja_test_remote`, including `tests/integration/test_migrations_postgres.py`.
+- [X] T077 [US3] Have an independent reviewer read the diff as the standing rules give it. Ask:
   - whether a stored token can be read back by any route, any move, or any sequence of changes;
   - whether a run in progress can see a new token;
   - whether the console can keep or show a typed token.
-- [ ] T078 [US3] Walk quickstart.md section 3 by hand on a check instance by the standing rules, and correct it where it differs. Time steps 2 and 3, from opening the form to the stand-in's record of the hand-off, and record the time in plan.md against SC-010's two minutes.
-- [ ] T079 [US3] Record in plan.md the names chosen and anything built differently.
+- [X] T078 [US3] Walk quickstart.md section 3 by hand on a check instance by the standing rules, and correct it where it differs. Time steps 2 and 3, from opening the form to the stand-in's record of the hand-off, and record the time in plan.md against SC-010's two minutes.
+- [X] T079 [US3] Record in plan.md the names chosen and anything built differently.
 
 **Checkpoint**: request 4. An operator adds, replaces, and removes a remote agent's token from the console. It is stored encrypted, belongs to its place, and reaches only the runs that start afterwards.
 

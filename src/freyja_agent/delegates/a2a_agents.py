@@ -227,11 +227,18 @@ class AgentLink:
         agent_id: str | None = None,
         address_version: int | None = None,
         card: AgentCardSummary | None = None,
+        link_key: str | None = None,
+        withheld: CardProblem | None = None,
     ) -> None:
         self.name = name
         self.config = config
         # The token this link presents when the agent's card asks for one (feature 006).
         self.token: SecretStr | None = config.token
+        # A saved agent's link key (research R7): a set keeps the link while it is unchanged.
+        self.link_key = link_key
+        # Why a saved agent's stored token cannot be presented: it cannot be read, or it is a
+        # caller's (FR-009, FR-006). The card is read, and the agent is not used.
+        self.withheld = withheld
         # What the card asked for at the last reading (FR-022); None before one.
         self.credential: Credential | None = None
         self.source: Source = source
@@ -393,9 +400,10 @@ class AgentLink:
         so that ``connect`` raises its own error outside the handling of this one."""
         try:
             if card is None:
-                card = await read_card(
-                    self._http, self.config.url, limit=left, has_token=self.token is not None
-                )
+                # A stored token that cannot be presented is still a token the agent has:
+                # its reason, not ``credential_missing``, is the one given below.
+                has_token = self.token is not None or self.withheld is not None
+                card = await read_card(self._http, self.config.url, limit=left, has_token=has_token)
             # What the card asks for is decided at every reading (FR-015), also of a card a
             # caller handed over, and the token is given to the client only when it asks.
             credential = card_credential(card)
@@ -403,6 +411,10 @@ class AgentLink:
             self.credential = credential
             if credential == "other":
                 return CardProblem.of("auth_required")
+            if self.withheld is not None:
+                # Nothing but the card is requested of an agent whose token cannot be
+                # presented (FR-009, FR-017).
+                return self.withheld
             interceptors: list[ClientCallInterceptor] = []
             if credential == "bearer":
                 if self.token is None:

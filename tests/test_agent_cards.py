@@ -263,9 +263,9 @@ async def test_whatever_the_read_meets_is_one_of_the_nine(error: Exception, code
 
 
 def test_no_sentence_holds_an_address_or_anything_an_agent_said() -> None:
-    # Nine since feature 005, and feature 006's `credential_missing` and the six of its
-    # request 3 (research R10).
-    assert len(SENTENCES) == 16
+    # Nine since feature 005, and feature 006's `credential_missing`, the six of its request 3
+    # (research R10), and the two of its request 4, a stored token that cannot be presented.
+    assert len(SENTENCES) == 18
     for code in SENTENCES:
         message = SENTENCES[code].format(seconds=20)
         assert message.endswith(".")

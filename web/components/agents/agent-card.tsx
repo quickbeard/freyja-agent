@@ -107,6 +107,33 @@ function State({ agent }: { agent: Agent }) {
 }
 
 /**
+ * The agent's token and what its card asks for (feature 006, FR-022): the token's last four
+ * characters, never more, whether the card asks for a token, and that a token the card does
+ * not ask for is not used. Nothing is said of an agent with no token whose card asks for none.
+ */
+function Credential({ agent }: { agent: Agent }) {
+  const hint = agent.token_hint ?? null;
+  const lines: string[] = [];
+  if (hint !== null) {
+    lines.push(`Token ends in ${hint}`);
+  }
+  if (agent.credential === "bearer") {
+    lines.push("Asks for a token");
+  }
+  if (hint !== null && agent.credential === "none") {
+    lines.push("Token not used: the agent asks for no credential");
+  }
+  if (lines.length === 0) return null;
+  return (
+    <ul aria-label="Token" className="flex flex-col gap-0.5 text-sm">
+      {lines.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
+  );
+}
+
+/**
  * What the agent's card says, shown as the agent's own claim and apart from the approval
  * choice. Every text is a text node: a card is untrusted, and nothing in it is rendered as
  * markup, loaded, or followed as a link (FR-002).
@@ -298,6 +325,7 @@ export function AgentCard({
             )}
           </dl>
         )}
+        <Credential agent={agent} />
         <State agent={agent} />
         {agent.card === null ? (
           <p className="text-sm text-muted-foreground">

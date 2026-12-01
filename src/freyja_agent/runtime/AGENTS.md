@@ -28,7 +28,11 @@ map of the other directories are in the `AGENTS.md` at the root of the repositor
   saved (`PostgresSavedAgentStore` with `freyja_agents` and `freyja_agents_state`, and
   `InMemorySavedAgentStore`), and for the agents' approval mode of feature 010 (`mode`,
   `set_mode`), a column of `freyja_agents_state` that migration 2 adds, whose change moves
-  the saved agents' revision;
+  the saved agents' revision; since feature 006 a saved agent may have a token, kept
+  encrypted with its hint and a count of its changes (`StoredToken`, `token_version`,
+  columns migration 3 adds), which a move to another scheme, host, or port clears in the same
+  transaction (`token_changes`, `same_place`), and a record's `link_key` says which link a
+  set keeps;
 
 - `received_tasks.py` is the `ReceivedTaskStore` of feature 009,
   the conversations and received tasks of other agents (`PostgresReceivedTaskStore` with

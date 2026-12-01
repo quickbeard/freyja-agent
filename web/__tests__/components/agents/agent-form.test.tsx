@@ -1613,3 +1613,419 @@ describe("AgentForm, changing a saved agent's address", () => {
     expect(fetchStub).not.toHaveBeenCalled();
   });
 });
+
+// Feature 006, request 4 (T064): a saved agent's token in the form.
+
+describe("AgentForm, a token", () => {
+  const KEY = "sk-recognizable-key-0001";
+  const NEW_KEY = "sk-recognizable-other-0002";
+  const REMOTE = "http://remote-agents.example:9443/a2a";
+  const SECURE = "https://remote-agents.example:9443/a2a";
+  const UNREADABLE =
+    "The agent's stored token cannot be read with the current FREYJA_SECRET_KEY; enter it again or remove the agent.";
+  const WITH_TOKEN: Agent = {
+    ...STUB,
+    url: SECURE,
+    version: 3,
+    token_hint: "0001",
+    credential: "bearer",
+  };
+  const said = () => (confirmation() as HTMLElement).textContent ?? "";
+  const removeToken = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Remove token" }));
+  const IN_CLEAR =
+    "its token will be sent where others on the network path can read it";
+
+  /** Whether any text of the page, or any value of a field, holds a whole token. */
+  function holdsToken(): boolean {
+    const values = [...document.querySelectorAll("input")].map(
+      (input) => input.value,
+    );
+    return [
+      document.body.innerHTML,
+      document.body.textContent ?? "",
+      ...values,
+    ].some((text) => text.includes(KEY) || text.includes(NEW_KEY));
+  }
+
+  it("is a password field the browser is not asked to remember, empty when the form opens", () => {
+    render(<Harness />);
+    expect(field("Token").type).toBe("password");
+    expect(field("Token").getAttribute("autocomplete")).toBe("off");
+    expect(field("Token").value).toBe("");
+    expect(field("Token").placeholder).toBe("");
+    // No token is stored for an agent that is being added: nothing to remove.
+    expect(screen.queryByRole("button", { name: "Remove token" })).toBeNull();
+  });
+
+  it("is never filled with a stored token, and says one is stored by its last four characters", () => {
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    expect(field("Token").type).toBe("password");
+    expect(field("Token").getAttribute("autocomplete")).toBe("off");
+    expect(field("Token").value).toBe("");
+    expect(field("Token").placeholder).toBe(
+      "Leave empty to keep the stored token",
+    );
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "A token is stored, ending in 0001.",
+    );
+  });
+
+  it("asks for the token again when the stored one cannot be read", () => {
+    const unreadable: Agent = {
+      ...WITH_TOKEN,
+      state: "unreachable",
+      reason: UNREADABLE,
+    };
+    render(<Harness agent={unreadable} live={unreadable} />);
+    expect(field("Token").value).toBe("");
+    expect(field("Token").placeholder).toBe("Enter the token again");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "cannot be read with the service's current secret",
+    );
+    // It can be removed all the same.
+    expect(screen.getByRole("button", { name: "Remove token" })).toBeTruthy();
+  });
+
+  it("offers no Remove token for a saved agent with no token, and no placeholder", () => {
+    render(<Harness agent={{ ...STUB, token_hint: null }} live={STUB} />);
+    expect(field("Token").placeholder).toBe("");
+    expect(screen.queryByRole("button", { name: "Remove token" })).toBeNull();
+  });
+
+  it("adds an agent with the token typed, in the body, and asks nothing for a local address", async () => {
+    const fetchStub = stubFetch(CREATED);
+    render(<Harness />);
+    fill();
+    type("Token", KEY);
+    save();
+    // A local address: nothing travels where others can read it, so nothing is asked.
+    expect(confirmation()).toBeNull();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub).body).toEqual({
+      name: "stub",
+      url: ADDRESS,
+      token: KEY,
+    });
+    for (const [path] of fetchStub.mock.calls) {
+      expect(decodeURIComponent(String(path))).not.toContain(KEY);
+    }
+  });
+
+  it("sends no token when the field is left empty", async () => {
+    const fetchStub = stubFetch(CREATED);
+    render(<Harness />);
+    fill();
+    type("Token", "   ");
+    save();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub).body).toEqual({ name: "stub", url: ADDRESS });
+  });
+
+  it("asks before a token is sent in clear to another machine, and sends it once confirmed", async () => {
+    const fetchStub = stubFetch({
+      status: 201,
+      json: { ...STUB, url: REMOTE },
+    });
+    render(<Harness />);
+    fill({ Address: REMOTE });
+    type("Token", KEY);
+    save();
+    expect(said()).toContain(IN_CLEAR);
+    expect(said()).toContain("http, which does not encrypt the connection");
+    // It is about the token, not about approval, which is not loosened.
+    expect(said()).not.toContain("without approval");
+    expect(fetchStub).not.toHaveBeenCalled();
+
+    confirm();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub).body).toEqual({
+      name: "stub",
+      url: REMOTE,
+      token: KEY,
+    });
+  });
+
+  it.each([
+    ["https to another machine", SECURE, KEY],
+    ["http on this machine", "http://127.0.0.1:9998", KEY],
+    ["http to another machine without a token", REMOTE, ""],
+  ])("asks nothing for %s", async (_what, address, token) => {
+    const fetchStub = stubFetch(CREATED);
+    render(<Harness />);
+    fill({ Address: address });
+    if (token !== "") type("Token", token);
+    save();
+    expect(confirmation()).toBeNull();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+  });
+
+  it("asks before a stored token that is kept goes in clear, and not once it is removed", () => {
+    const remote: Agent = { ...WITH_TOKEN, url: REMOTE };
+    render(<Harness agent={remote} live={remote} />);
+    choose(FREE);
+    save();
+    expect(said()).toContain(IN_CLEAR);
+
+    removeToken();
+    expect(said()).not.toContain(IN_CLEAR);
+  });
+
+  it("asks before a stored token is kept by a move to http on another machine, and not when the move discards it", () => {
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    // From https to http: the scheme changes, so the stored token is discarded and none
+    // travels in clear.
+    type("Address", REMOTE);
+    save();
+    expect(said()).toContain("discarded");
+    expect(said()).not.toContain(IN_CLEAR);
+
+    // A token typed with the move travels in clear.
+    type("Token", NEW_KEY);
+    save();
+    expect(said()).toContain(IN_CLEAR);
+  });
+
+  it("replaces the token with the one typed, with the version the form opened with, and asks first", async () => {
+    const fetchStub = stubFetch(
+      changed({ ...WITH_TOKEN, token_hint: "0002", version: 4 }),
+    );
+    const onSaved = vi.fn();
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} onSaved={onSaved} />);
+    type("Token", NEW_KEY);
+    save();
+    expect(said()).toContain(
+      "The token of stub will be replaced from the next run",
+    );
+    expect(said()).not.toContain(IN_CLEAR);
+    expect(fetchStub).not.toHaveBeenCalled();
+    confirm();
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub)).toEqual({
+      path: `/api/agents/${WITH_TOKEN.id}`,
+      method: "PATCH",
+      body: { version: 3, token: NEW_KEY },
+    });
+  });
+
+  it("says a token will be stored for an agent that had none", () => {
+    render(<Harness agent={STUB} live={STUB} />);
+    type("Token", KEY);
+    save();
+    expect(said()).toContain("The token will be stored for stub");
+  });
+
+  it("keeps the stored token when the field is left empty: nothing changed, nothing sent", () => {
+    const fetchStub = stubFetch(changed(WITH_TOKEN));
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    save();
+    expect(
+      screen.getByText("Nothing is changed, so nothing was sent."),
+    ).toBeTruthy();
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("sends no token with a change of the choice when the field is left empty", async () => {
+    const fetchStub = stubFetch(
+      changed({ ...WITH_TOKEN, approval: "none", version: 4 }),
+    );
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    choose(FREE);
+    save();
+    confirm();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub).body).toEqual({ version: 3, approval: "none" });
+  });
+
+  it("removes the token with null only after a confirmation that says such an agent cannot be used without one", async () => {
+    const fetchStub = stubFetch(
+      changed({ ...WITH_TOKEN, token_hint: null, version: 4 }),
+    );
+    const onSaved = vi.fn();
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} onSaved={onSaved} />);
+    removeToken();
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(said()).toContain("Remove the token of stub?");
+    expect(said()).toContain(
+      "An agent whose card asks for a token cannot be used without one",
+    );
+    expect(said()).toContain("Its pending tasks are kept.");
+
+    confirm();
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    const [, init] = fetchStub.mock.calls[0];
+    expect(String(init?.body)).toBe('{"version":3,"token":null}');
+  });
+
+  it("takes a removal back when anything is changed, and sends nothing when it is canceled", () => {
+    const fetchStub = stubFetch(changed(WITH_TOKEN));
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    removeToken();
+    expect(confirmation()).not.toBeNull();
+    type("Token", NEW_KEY);
+    expect(confirmation()).toBeNull();
+    save();
+    // Typing a token took the removal back: the token is replaced, not removed.
+    expect(said()).toContain("will be replaced");
+    expect(said()).not.toContain("Remove the token");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("says a move of the path alone keeps the stored token", async () => {
+    const fetchStub = stubFetch(
+      changed({ ...WITH_TOKEN, url: `${SECURE}/other`, version: 4 }),
+    );
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    type("Address", `${SECURE}/other`);
+    save();
+    expect(said()).toContain("The stored token of stub will be kept");
+    expect(said()).not.toContain("discarded");
+    confirm();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub).body).toEqual({
+      version: 3,
+      url: `${SECURE}/other`,
+    });
+  });
+
+  it.each([
+    ["scheme", "http://remote-agents.example:9443/a2a"],
+    ["host", "https://other-agents.example:9443/a2a"],
+    ["port", "https://remote-agents.example:9444/a2a"],
+  ])("says a move that changes the %s without a new token discards the stored one", (_part, to) => {
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    type("Address", to);
+    save();
+    expect(said()).toContain("The stored token of stub will be discarded");
+    expect(said()).not.toContain("will be kept");
+  });
+
+  it("sends the new token with a move, and says neither kept nor discarded", async () => {
+    const to = "https://other-agents.example:9443/a2a";
+    const fetchStub = stubFetch(
+      changed({ ...WITH_TOKEN, url: to, version: 4 }),
+    );
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    type("Address", to);
+    type("Token", KEY);
+    save();
+    expect(said()).not.toContain("discarded");
+    expect(said()).not.toContain("will be kept");
+    expect(said()).toContain("will be replaced");
+    confirm();
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1));
+    expect(sent(fetchStub).body).toEqual({ version: 3, url: to, token: KEY });
+  });
+
+  it("says nothing of a token in a move's confirmation when the agent has none", () => {
+    render(<Harness agent={STUB} live={STUB} />);
+    type("Address", "http://localhost:9996");
+    save();
+    expect(said()).not.toMatch(/token/i);
+  });
+
+  it("shows a refused token at the token field, and a missing secret over the form, without repeating the token", async () => {
+    stubFetch(
+      refusal(
+        "token_not_allowed",
+        "The token is one this deployment accepts from a caller; enter another.",
+      ),
+      refusal(
+        "secret_not_configured",
+        "A token cannot be stored: FREYJA_SECRET_KEY is not set.",
+      ),
+      {
+        status: 422,
+        json: {
+          detail: [
+            {
+              type: "agent_token",
+              loc: ["body", "token"],
+              msg: "The token must be 16 to 4,096 visible ASCII characters, with no space.",
+            },
+          ],
+        },
+      },
+    );
+    render(<Harness />);
+    fill();
+    type("Token", KEY);
+    save();
+    await waitFor(() =>
+      expect(errorAt("Token")).toBe(
+        "The token is one this deployment accepts from a caller; enter another.",
+      ),
+    );
+
+    save();
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "A token cannot be stored: FREYJA_SECRET_KEY is not set.",
+    );
+
+    save();
+    await waitFor(() =>
+      expect(errorAt("Token")).toBe(
+        "The token must be 16 to 4,096 visible ASCII characters, with no space.",
+      ),
+    );
+    expect(document.body.textContent).not.toContain(KEY);
+  });
+
+  it("shows that the agent asks for a token when it is added without one", async () => {
+    stubFetch(
+      refusal(
+        "agent_unusable",
+        "The agent asks for a bearer token, and none is configured for it.",
+        { reason: "credential_missing" },
+      ),
+    );
+    render(<Harness />);
+    fill();
+    save();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The agent asks for a bearer token, and none is configured for it.",
+    );
+  });
+
+  it("keeps nothing typed once it is sent, or closed, and writes nothing to the browser's storage", async () => {
+    stubFetch(CREATED);
+    render(<Harness />);
+    fill();
+    type("Token", KEY);
+    save();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(holdsToken()).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open the form" }));
+    await screen.findByRole("dialog");
+    expect(field("Token").value).toBe("");
+    type("Token", NEW_KEY);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(holdsToken()).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open the form" }));
+    await screen.findByRole("dialog");
+    expect(field("Token").value).toBe("");
+    expect(holdsToken()).toBe(false);
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it("keeps nothing typed of a changed agent's token once it is sent", async () => {
+    stubFetch(changed({ ...WITH_TOKEN, token_hint: "0002", version: 4 }));
+    render(<Harness agent={WITH_TOKEN} live={WITH_TOKEN} />);
+    type("Token", NEW_KEY);
+    save();
+    confirm();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(holdsToken()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Open the form" }));
+    await screen.findByRole("dialog");
+    expect(field("Token").value).toBe("");
+  });
+});

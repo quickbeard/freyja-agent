@@ -70,7 +70,13 @@ test("Add saves an agent, which shows as a new card with its address as the serv
     "Messages to this agent will require approval",
   );
   await expect(form(page).getByRole("radio", { name: "Manual" })).toBeChecked();
-  await expect(form(page).getByRole("textbox")).toHaveCount(2);
+  // The name, the address, and the token (feature 006), which Playwright counts as a
+  // text box although it shows dots.
+  await expect(form(page).getByRole("textbox")).toHaveCount(3);
+  await expect(form(page).getByLabel("Token", { exact: true })).toHaveAttribute(
+    "type",
+    "password",
+  );
   await expect(
     form(page).getByRole("switch").or(form(page).getByRole("combobox")),
   ).toHaveCount(0);

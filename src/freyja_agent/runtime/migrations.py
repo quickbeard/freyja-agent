@@ -523,6 +523,19 @@ _AGENTS_MODE = Migration(
     ),
 )
 
+# Feature 006: a saved agent's token, Fernet-encrypted under ``FREYJA_SECRET_KEY``, its last
+# four characters in clear, and a count of its changes that is part of the key a link is
+# kept by. An older build ignores the three columns, and reads an agent without its token.
+_AGENT_TOKENS = Migration(
+    version=3,
+    name="saved agents' tokens",
+    statements=(
+        "ALTER TABLE freyja_agents ADD COLUMN token_encrypted text",
+        "ALTER TABLE freyja_agents ADD COLUMN token_hint text",
+        "ALTER TABLE freyja_agents ADD COLUMN token_version integer NOT NULL DEFAULT 0",
+    ),
+)
+
 # Every migration, in the order it is applied. A new one goes at the end with the next
 # number, and its checksum is added to ``RELEASED`` in ``tests/test_migrations.py``.
-MIGRATIONS: tuple[Migration, ...] = checked((_BASELINE, _AGENTS_MODE))
+MIGRATIONS: tuple[Migration, ...] = checked((_BASELINE, _AGENTS_MODE, _AGENT_TOKENS))

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from a2a.types import AgentCard
+from pydantic import SecretStr
 
 from freyja_agent.config import (
     A2aAgentConfig,
@@ -45,7 +46,12 @@ from freyja_agent.delegates.a2a_agents import (
     read_card_at,
 )
 from freyja_agent.delegates.addresses import SCRUBBER, TOKENS, scrub_about_agents
-from freyja_agent.delegates.agent_cards import AgentCardSummary, CardError, cleaned
+from freyja_agent.delegates.agent_cards import AgentCardSummary, CardError, CardProblem, cleaned
+from freyja_agent.delegates.agent_tokens import (
+    TokenUnreadableError,
+    decrypt_token,
+    equals_a_callers,
+)
 from freyja_agent.runtime.saved_agents import SavedAgentRecord, SavedAgentStore
 
 logger = logging.getLogger(__name__)
@@ -160,8 +166,14 @@ class AgentRegistry:
         server_names: Collection[str] = (),
         taken_tool_names: Collection[str] = (),
         agent_hosts: Collection[tuple[str, int]] = (),
+        secret: SecretStr | None = None,
+        caller_tokens: Collection[SecretStr] = (),
     ) -> None:
         self._configs = dict(configs)
+        # What a saved agent's stored token is read with, and the callers' tokens a stored
+        # one must not equal (feature 006, FR-009, FR-006).
+        self._secret = secret
+        self._caller_tokens = tuple(caller_tokens)
         # The agent hosts read at startup (feature 006, FR-001): a saved agent elsewhere is
         # not used.
         self._agent_hosts = frozenset(agent_hosts)
@@ -286,13 +298,18 @@ class AgentRegistry:
         """The agent hosts this instance was started with (feature 006, FR-001)."""
         return self._agent_hosts
 
-    async def read_card(self, name: str, url: str, *, limit: float) -> AgentCard:
+    async def read_card(
+        self, name: str, url: str, *, limit: float, has_token: bool = False
+    ) -> AgentCard:
         """Read the card of an agent that is not saved yet, as a link of this instance would.
 
         The same transport and the same kind of client as a link's, made for this one read
-        and closed after it. Raises ``CardError``.
+        and closed after it. ``has_token`` says whether the agent will have a token there,
+        which a card that asks for one needs (feature 006). Raises ``CardError``.
         """
-        return await read_card_at(name, url, transport=self._transport, limit=limit)
+        return await read_card_at(
+            name, url, transport=self._transport, limit=limit, has_token=has_token
+        )
 
     async def _auto(self) -> bool:
         """Whether the agents' approval mode is ``auto``, read with the saved agents."""
@@ -307,7 +324,13 @@ class AgentRegistry:
     ) -> AgentSet:
         """The set for ``records`` and the mode, keeping every link of ``earlier`` whose ref
         is unchanged."""
-        kept = {link.ref: link for link in earlier.links if link.ref is not None}
+        # Kept by link key: a change of the token makes a new link, for the runs that start
+        # afterwards, while a run in progress keeps its own (feature 006, research R7).
+        kept = {link.link_key: link for link in earlier.links if link.link_key is not None}
+        # The link a new one replaces at the same address, after a change of the token: what
+        # its card asked for is still what is known of the card, which a token change does
+        # not read (review of request 4).
+        replaced = {link.ref: link for link in earlier.links if link.ref is not None}
         links = list(self._environment)
         read_only = {name: config.read_only for name, config in self._configs.items()}
         not_in_use: list[NotInUse] = []
@@ -322,20 +345,28 @@ class AgentRegistry:
                 not_in_use.append(NotInUse(record, reason))
                 continue
             details = AgentCardSummary.from_dict(record.card)
-            link = kept.get(record.ref)
+            link = kept.get(record.link_key)
             if link is None:
+                token, withheld = self._token_of(record)
                 link = AgentLink(
                     record.name,
                     # Never read-only on the link: the approval choice is the set's, so a
                     # caller that forgets the set gates (research R7).
-                    A2aAgentConfig(url=record.url, read_only=False),
+                    A2aAgentConfig(url=record.url, read_only=False, token=token),
                     transport=self._transport,
                     call_timeout=self._call_timeout,
                     source="saved",
                     agent_id=record.id,
                     address_version=record.address_version,
                     card=details,
+                    link_key=record.link_key,
+                    withheld=withheld,
                 )
+                if token is not None and _in_clear(record.url):
+                    _warn_in_clear(record.name)
+                before = replaced.get(record.ref)
+                if before is not None:
+                    link.credential = before.credential
             else:
                 # The kept details may have been replaced by a check (FR-015).
                 link.card = details
@@ -357,6 +388,21 @@ class AgentRegistry:
             not_in_use=tuple(not_in_use),
             records=in_use,
         )
+
+    def _token_of(self, record: SavedAgentRecord) -> tuple[SecretStr | None, CardProblem | None]:
+        """The token a saved agent's new link presents, or why it has none it can present
+        (feature 006, research R8, R9). A token read is taken out of everything from now on.
+        """
+        if record.token_encrypted is None:
+            return None, None
+        try:
+            token = decrypt_token(record.token_encrypted, self._secret)
+        except TokenUnreadableError:
+            return None, CardProblem.of("credential_unreadable")
+        if equals_a_callers(token, self._caller_tokens):
+            return None, CardProblem.of("credential_is_callers")
+        TOKENS.add([token.get_secret_value()], group="agents")
+        return token, None
 
     async def refresh(self) -> AgentSet:
         """The set as the store has it now: a new one when the revision moved (research R3)."""

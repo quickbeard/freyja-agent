@@ -21,6 +21,7 @@ from freyja_agent.runtime.agent_tasks import (
 from freyja_agent.runtime.persistence import open_persistence
 from freyja_agent.runtime.saved_agents import (
     AGENT_LIMIT,
+    REMOVE,
     AddressTakenError,
     AgentLimitError,
     NameTakenError,
@@ -31,21 +32,30 @@ from freyja_agent.runtime.saved_agents import (
 from tests.test_saved_agent_store import (
     CARD,
     OTHER_CARD,
+    RESEALED,
+    SEALED,
     Advance,
     a_task,
     an_agent,
     state_of,
     test_a_change_from_a_version_that_is_no_longer_current_changes_nothing,
     test_a_change_of_the_approval_choice_moves_the_version_and_not_the_address,
+    test_a_change_of_the_token_alone_is_a_change,
     test_a_change_that_changes_nothing_moves_nothing,
     test_a_move_and_a_removal_give_up_the_agents_pending_tasks,
+    test_a_move_away_and_back_brings_no_token_back,
+    test_a_move_of_the_path_alone_keeps_the_token,
     test_a_move_replaces_the_address_and_the_card_details,
     test_a_move_to_an_address_another_agent_has_is_refused,
+    test_a_move_to_another_scheme_host_or_port_discards_the_token_unless_one_is_given,
     test_a_refused_add_leaves_nothing_behind,
     test_a_removed_agent_is_gone_and_added_again_is_another_agent,
+    test_a_token_change_at_a_version_that_is_no_longer_current_changes_nothing,
+    test_a_token_entered_with_the_agent_is_kept_as_given,
     test_an_added_agent_is_listed_and_read_back,
     test_card_details_are_kept_as_they_read_back,
     test_card_details_are_replaced_only_for_the_address_they_were_read_at,
+    test_entering_replacing_and_removing_a_token_each_move_the_versions_and_give_up_nothing,
     test_one_change_can_move_an_agent_and_change_its_approval_choice,
     test_pending_tasks_are_counted_by_saved_agent,
     test_the_agents_mode_is_auto_until_set_and_moves_the_revision_when_it_changes,
@@ -59,15 +69,22 @@ from tests.test_saved_agent_store import (
 __all__ = [
     "test_a_change_from_a_version_that_is_no_longer_current_changes_nothing",
     "test_a_change_of_the_approval_choice_moves_the_version_and_not_the_address",
+    "test_a_change_of_the_token_alone_is_a_change",
     "test_a_change_that_changes_nothing_moves_nothing",
     "test_a_move_and_a_removal_give_up_the_agents_pending_tasks",
+    "test_a_move_away_and_back_brings_no_token_back",
+    "test_a_move_of_the_path_alone_keeps_the_token",
     "test_a_move_replaces_the_address_and_the_card_details",
     "test_a_move_to_an_address_another_agent_has_is_refused",
+    "test_a_move_to_another_scheme_host_or_port_discards_the_token_unless_one_is_given",
     "test_a_refused_add_leaves_nothing_behind",
     "test_a_removed_agent_is_gone_and_added_again_is_another_agent",
+    "test_a_token_change_at_a_version_that_is_no_longer_current_changes_nothing",
+    "test_a_token_entered_with_the_agent_is_kept_as_given",
     "test_an_added_agent_is_listed_and_read_back",
     "test_card_details_are_kept_as_they_read_back",
     "test_card_details_are_replaced_only_for_the_address_they_were_read_at",
+    "test_entering_replacing_and_removing_a_token_each_move_the_versions_and_give_up_nothing",
     "test_one_change_can_move_an_agent_and_change_its_approval_choice",
     "test_pending_tasks_are_counted_by_saved_agent",
     "test_the_agents_mode_is_auto_until_set_and_moves_the_revision_when_it_changes",
@@ -226,3 +243,38 @@ async def test_a_change_whose_last_statement_fails_leaves_the_agent_and_its_task
         given_up = await store.remove(agent.id, 1)
     assert given_up == 1
     assert await state_of(tasks, "pending") == "given_up"
+
+
+async def test_a_second_instance_sees_a_change_of_the_token_and_its_version(
+    store: SavedAgentStore, other_store: SavedAgentStore
+) -> None:
+    """Feature 006 (T062): a token change is one row and one revision for every instance."""
+    agent = await an_agent(store, token=SEALED)
+    assert await other_store.get_agent(agent.id) == agent
+    replaced, _ = await other_store.change(agent.id, 1, token=RESEALED)
+    assert await store.get_agent(agent.id) == replaced
+    assert await store.revision() == await other_store.revision() == 2
+    # The first instance's page read version 1, which is no longer current.
+    with pytest.raises(saved_agents.AgentChangedError):
+        await store.change(agent.id, 1, token=REMOVE)
+    removed, _ = await store.change(agent.id, 2, token=REMOVE)
+    assert await other_store.get_agent(agent.id) == removed
+    assert (removed.token_encrypted, removed.token_hint, removed.token_version) == (None, None, 2)
+
+
+@pytest.mark.parametrize("change", ["replace", "move"])
+async def test_a_token_change_whose_last_statement_fails_leaves_the_token_as_it_was(
+    store: SavedAgentStore, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Feature 006 (FR-011): the token changes with the rest of the change, or not at all."""
+    agent = await an_agent(store, token=SEALED)
+    revision = await store.revision()
+    monkeypatch.setattr(saved_agents, "BUMP_REVISION", "SELECT 1 / 0")
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        if change == "replace":
+            await store.change(agent.id, 1, token=RESEALED)
+        else:
+            await store.change(agent.id, 1, url="http://127.0.0.1:9997", card=OTHER_CARD)
+    monkeypatch.undo()
+    assert await store.get_agent(agent.id) == agent
+    assert await store.revision() == revision

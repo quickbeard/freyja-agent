@@ -238,6 +238,35 @@ async def test_the_agents_mode_is_added_as_auto_and_takes_no_other_value(
         await db.execute("UPDATE freyja_agents_state SET mode = 'sometimes' WHERE id = 1")
 
 
+async def test_saved_agents_gain_their_token_columns_and_keep_their_rows(
+    settings: Settings, db: psycopg.AsyncConnection
+) -> None:
+    """Migration 3 (feature 006): a database at migration 2 with saved agents gains the three
+    token columns; each agent keeps its row, with no token and ``token_version`` 0."""
+    async with AsyncConnectionPool(settings.database_uri, open=False) as pool:
+        await migrate(pool, MIGRATIONS[:2])
+    await db.execute(
+        "INSERT INTO freyja_agents (id, name, url, destination, read_only, card)"
+        " VALUES ('a1', 'helper', 'http://127.0.0.1:9612', '9612/', false, '{}'::jsonb)"
+    )
+    for column in ("token_encrypted", "token_hint", "token_version"):
+        assert not await has_column(db, "freyja_agents", column)
+    persistence = await open_persistence(settings)
+    try:
+        (record,) = await PostgresSavedAgentStore(persistence.pool).list_agents()
+    finally:
+        await persistence.close()
+    assert (record.id, record.name, record.address_version, record.version) == (
+        "a1",
+        "helper",
+        1,
+        1,
+    )
+    assert (record.token_encrypted, record.token_hint, record.token_version) == (None, None, 0)
+    assert record.link_key == "a1:1:0"
+    assert [row[0] for row in await rows(db)] == VERSIONS
+
+
 # ``freyja_agent_tasks`` as feature 003 created it: without ``agent_ref`` (005 research R2)
 # and without the kept progress (008 research R2).
 TASKS_OF_003 = """

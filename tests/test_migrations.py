@@ -31,6 +31,7 @@ from freyja_agent.runtime.migrations import (
 RELEASED = {
     1: "d4c4cdd32f339730fd430ba4833f602ac3085f372b937a7049ee919bda017dae",
     2: "6c8c6d15aa318c1f98c7d2be258f1728c0c1bb8ad107f9f3fedbfb84e0b855bf",
+    3: "72dfe8827c8c8f5169bde0f4230be525f5d8f011037da365225121dd677563f1",
 }
 
 ONE = Migration(1, "one", ("CREATE TABLE a (id integer)",))

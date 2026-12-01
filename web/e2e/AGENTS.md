@@ -12,7 +12,11 @@ other directories are in the `AGENTS.md` at the root of the repository.
   agent, checking one, changing one's approval choice, moving one, and removing one;
 
 - `agents-mode.spec.ts` the agents' approval mode beside the Tasks section's Send buttons and
-  an agent's own mode on its card (feature 010);
+  an agent's own mode on its card (feature 010), and `agents-token.spec.ts` an agent's token
+  (feature 006): adding a remote agent with one through the clear-text confirmation,
+  replacing and removing it, a move that keeps or discards it, a refused and an unreadable
+  token, an environment agent's hint, "Token not used" and the credential reasons on cards,
+  and, after each step, that nothing of the page holds a whole token (`expectNoToken`);
 
 - `tasks.spec.ts` the Tasks section, and that a page of another origin cannot show it in a
   frame, `tasks-decide.spec.ts` deciding a proposal, and
@@ -36,7 +40,11 @@ other directories are in the `AGENTS.md` at the root of the repository.
 
 - `api.ts` holds what the service would answer (`answerProfiles` and `answerAgents` for a list,
   `ProfileService` and `AgentService` for a page that changes profiles or agents, which keep
-  what the page saved) and the locators the specs share.
+  what the page saved) and the locators the specs share. For feature 006 `AgentService` also
+  takes agent hosts (`listsHost`), places whose card asks for a token (`asksForToken`),
+  callers' tokens (`acceptsFromCaller`), a missing secret (`withoutSecret`), and stored tokens
+  (`withToken`, read back by `tokenOf`), and gives the page only a token's hint; the token
+  sentences and the two test tokens (`KEY`, `NEW_KEY`) are exported beside it.
 
 - The app under test forwards `/api/...` to an address nothing listens on, so a test that
   hands a page no answer sees the console as it is with the service stopped; only

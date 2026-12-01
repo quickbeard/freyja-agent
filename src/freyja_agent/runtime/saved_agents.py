@@ -14,6 +14,12 @@ and the change and the giving up happen together or not at all (FR-024):
 ``InMemorySavedAgentStore`` is given the in-memory task store.
 
 Nothing an error of this module says repeats an address or anything the database said.
+
+Feature 006: a saved agent may have a token, kept encrypted (``StoredToken``) with its last
+four characters in clear and a count of its changes (``token_version``). The token belongs to
+the place it was entered for: a move to another scheme, host, or port clears it, in the same
+transaction, unless the same change gives one (FR-011). A change of the token alone is a
+change, and gives up no task (FR-010).
 """
 
 import json
@@ -24,6 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, get_args
+from urllib.parse import urlsplit
 
 from psycopg import errors, sql
 from psycopg.types.json import Jsonb
@@ -96,11 +103,37 @@ class SavedAgentRecord:
     card_read_at: datetime
     created_at: datetime
     updated_at: datetime
+    # Feature 006: the token, Fernet-encrypted under ``FREYJA_SECRET_KEY``, and its last four
+    # characters, both None when the agent has none; and how many times it changed.
+    token_encrypted: str | None = None
+    token_hint: str | None = None
+    token_version: int = 0
 
     @property
     def ref(self) -> str:
         """Which agent, at which address: what a task started with this agent carries."""
         return f"{self.id}:{self.address_version}"
+
+    @property
+    def link_key(self) -> str:
+        """Which agent, at which address, with which token: a link is kept across sets of
+        agents only while this is unchanged, so a run that starts after a change of the
+        token uses the new one, and a run in progress keeps its own (research R7)."""
+        return f"{self.id}:{self.address_version}:{self.token_version}"
+
+
+@dataclass(frozen=True)
+class StoredToken:
+    """A token as it is kept: encrypted, and its last four characters (feature 006)."""
+
+    encrypted: str
+    hint: str
+
+
+# What a change does to the token: None keeps it, a ``StoredToken`` sets it, and ``REMOVE``
+# clears it.
+REMOVE: Literal["remove"] = "remove"
+TokenChange = StoredToken | Literal["remove"] | None
 
 
 @dataclass(frozen=True)
@@ -125,7 +158,13 @@ class SavedAgentStore(Protocol):
     async def get_agent(self, agent_id: str) -> SavedAgentRecord | None: ...
 
     async def add(
-        self, *, name: str, url: str, card: dict[str, Any], read_only: bool = False
+        self,
+        *,
+        name: str,
+        url: str,
+        card: dict[str, Any],
+        read_only: bool = False,
+        token: StoredToken | None = None,
     ) -> SavedAgentRecord: ...
 
     async def change(
@@ -136,6 +175,7 @@ class SavedAgentStore(Protocol):
         read_only: bool | None = None,
         url: str | None = None,
         card: dict[str, Any] | None = None,
+        token: TokenChange = None,
     ) -> tuple[SavedAgentRecord, int]: ...
 
     async def remove(self, agent_id: str, version: int) -> int: ...
@@ -191,6 +231,39 @@ def _moved(record: SavedAgentRecord, url: str | None, card: dict[str, Any] | Non
     return True
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def same_place(before: str, after: str) -> bool:
+    """Whether two kept addresses have one scheme, host, and port: where a token may go
+    (feature 006, FR-011). The path does not count."""
+    first, second = urlsplit(before), urlsplit(after)
+
+    def place(parts: Any) -> tuple[str, str, int | None]:
+        scheme = parts.scheme.lower()
+        return scheme, (parts.hostname or "").lower(), parts.port or _DEFAULT_PORTS.get(scheme)
+
+    return place(first) == place(second)
+
+
+def token_changes(
+    record: SavedAgentRecord, token: TokenChange, moved_to: str | None
+) -> dict[str, Any]:
+    """What a change does to the stored token, as the columns it sets; empty when nothing.
+
+    A token given is set. ``remove`` clears one that is stored. A move to another scheme,
+    host, or port clears one that is stored, unless a token is given (FR-011). Each of these
+    moves ``token_version``.
+    """
+    if isinstance(token, StoredToken):
+        return {"token_encrypted": token.encrypted, "token_hint": token.hint}
+    if record.token_encrypted is None:
+        return {}
+    if token == REMOVE or (moved_to is not None and not same_place(record.url, moved_to)):
+        return {"token_encrypted": None, "token_hint": None}
+    return {}
+
+
 class InMemorySavedAgentStore:
     """The store for the suite. ``clock`` returns seconds; tests inject one they can advance."""
 
@@ -236,7 +309,13 @@ class InMemorySavedAgentStore:
         )
 
     async def add(
-        self, *, name: str, url: str, card: dict[str, Any], read_only: bool = False
+        self,
+        *,
+        name: str,
+        url: str,
+        card: dict[str, Any],
+        read_only: bool = False,
+        token: StoredToken | None = None,
     ) -> SavedAgentRecord:
         check_name(name)
         kept, leads_to = check_address(url)
@@ -259,6 +338,8 @@ class InMemorySavedAgentStore:
             card_read_at=now,
             created_at=now,
             updated_at=now,
+            token_encrypted=token.encrypted if token is not None else None,
+            token_hint=token.hint if token is not None else None,
         )
         self._agents[record.id] = record
         self._revision += 1
@@ -289,14 +370,17 @@ class InMemorySavedAgentStore:
         read_only: bool | None = None,
         url: str | None = None,
         card: dict[str, Any] | None = None,
+        token: TokenChange = None,
     ) -> tuple[SavedAgentRecord, int]:
         record = self._current(agent_id, version)
         moved = _moved(record, url, card)
         changes: dict[str, Any] = {}
+        moved_to: str | None = None
         if moved and url is not None and card is not None:
             kept, leads_to = check_address(url)
             if self._taken(leads_to, but=record.id):
                 raise AddressTakenError
+            moved_to = kept
             changes |= {
                 "url": kept,
                 "destination": leads_to,
@@ -306,6 +390,9 @@ class InMemorySavedAgentStore:
             }
         if read_only is not None and bool(read_only) != record.read_only:
             changes["read_only"] = bool(read_only)
+        tokens = token_changes(record, token, moved_to)
+        if tokens:
+            changes |= tokens | {"token_version": record.token_version + 1}
         if not changes:
             return record, 0
         # The tasks of every address the agent has had so far, the one it is leaving included.
@@ -421,11 +508,17 @@ class PostgresSavedAgentStore:
             return _record(row) if row else None
 
     async def add(
-        self, *, name: str, url: str, card: dict[str, Any], read_only: bool = False
+        self,
+        *,
+        name: str,
+        url: str,
+        card: dict[str, Any],
+        read_only: bool = False,
+        token: StoredToken | None = None,
     ) -> SavedAgentRecord:
         check_name(name)
         kept, leads_to = check_address(url)
-        values = {
+        values: dict[str, Any] = {
             "id": uuid.uuid4().hex,
             "name": name,
             "url": kept,
@@ -433,6 +526,8 @@ class PostgresSavedAgentStore:
             "read_only": bool(read_only),
             "card": Jsonb(plain(card)),
         }
+        if token is not None:
+            values |= {"token_encrypted": token.encrypted, "token_hint": token.hint}
         insert = sql.SQL("INSERT INTO freyja_agents ({}) VALUES ({})").format(
             sql.SQL(", ").join(sql.Identifier(key) for key in values),
             sql.SQL(", ").join(sql.Placeholder(key) for key in values),
@@ -477,6 +572,7 @@ class PostgresSavedAgentStore:
         read_only: bool | None = None,
         url: str | None = None,
         card: dict[str, Any] | None = None,
+        token: TokenChange = None,
     ) -> tuple[SavedAgentRecord, int]:
         try:
             async with self._pool.connection() as conn, conn.transaction():
@@ -484,12 +580,19 @@ class PostgresSavedAgentStore:
                 moved = _moved(record, url, card)
                 changes: dict[str, Any] = {}
                 extra = sql.SQL("")
+                moved_to: str | None = None
                 if moved and url is not None and card is not None:
                     kept, leads_to = check_address(url)
+                    moved_to = kept
                     changes |= {"url": kept, "destination": leads_to, "card": Jsonb(plain(card))}
                     extra = sql.SQL(", address_version = address_version + 1, card_read_at = now()")
                 if read_only is not None and bool(read_only) != record.read_only:
                     changes["read_only"] = bool(read_only)
+                tokens = token_changes(record, token, moved_to)
+                if tokens:
+                    # In the same statement as the move that discards it (FR-011).
+                    changes |= tokens
+                    extra += sql.SQL(", token_version = token_version + 1")
                 if not changes:
                     return record, 0
                 assignments = sql.SQL(", ").join(

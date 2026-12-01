@@ -62,6 +62,9 @@ CardCode = Literal[
     "certificate",
     "host_forbidden",
     "name_unresolved",
+    # Request 4: a saved agent's stored token cannot be presented.
+    "credential_unreadable",
+    "credential_is_callers",
 ]
 # What a call to an agent can meet and a card read cannot: a request answered 401 or 403
 # (feature 006, FR-017).
@@ -91,6 +94,13 @@ SENTENCES: dict[ProblemCode, str] = {
     "name_unresolved": "The agent's host name could not be resolved.",
     "credential_refused": "The agent refused the credential Freyja presented.",
     "undeclared_credential": "The agent asks for a credential its card does not declare.",
+    "credential_unreadable": (
+        "The agent's stored token cannot be read with the current FREYJA_SECRET_KEY; enter "
+        "it again or remove the agent."
+    ),
+    "credential_is_callers": (
+        "The agent's stored token is one this deployment accepts from a caller; enter another."
+    ),
 }
 
 

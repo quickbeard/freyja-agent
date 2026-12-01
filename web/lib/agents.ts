@@ -112,30 +112,50 @@ export async function setAgentsMode(mode: AgentsMode): Promise<AgentsMode> {
   return answer.mode;
 }
 
-/** What an operator enters to add an agent. */
-export type NewAgent = { name: string; url: string; approval?: Approval };
+/**
+ * What an operator enters to add an agent. Feature 006: `token` is the bearer token the agent
+ * expects, sent only in the request's body and kept nowhere in the page.
+ */
+export type NewAgent = {
+  name: string;
+  url: string;
+  approval?: Approval;
+  token?: string;
+};
 
 /**
  * Save a new agent. The service reads the agent's card at the address first and saves the
  * agent only when it can be used; the agent is sent no message. A saved agent requires
  * approval unless the request says otherwise, so the choice is sent only when it is to run
- * without approval, which the form asks about first.
+ * without approval, which the form asks about first. A token is sent only when one is given.
  */
-export function addAgent({ name, url, approval }: NewAgent): Promise<Agent> {
-  return api<Agent>(AGENTS_KEY, {
-    method: "POST",
-    body: approval === "none" ? { name, url, approval } : { name, url },
-  });
+export function addAgent({
+  name,
+  url,
+  approval,
+  token,
+}: NewAgent): Promise<Agent> {
+  const body: NewAgent = { name, url };
+  if (approval === "none") {
+    body.approval = approval;
+  }
+  if (token !== undefined) {
+    body.token = token;
+  }
+  return api<Agent>(AGENTS_KEY, { method: "POST", body });
 }
 
 /**
  * A change of a saved agent: the version the page read the agent at, and each value that is
- * to change. A value left out is kept.
+ * to change. A value left out is kept. Feature 006: `token` left out keeps the stored token,
+ * unless the address moves to another scheme, host, or port, which discards it; a string
+ * replaces it, and `null` removes it.
  */
 export type AgentChange = {
   version: number;
   url?: string;
   approval?: Approval;
+  token?: string | null;
 };
 
 /** A saved agent after a change, and how many of its pending tasks the change gave up. */
@@ -149,7 +169,7 @@ export type AgentChanged = { agent: Agent; given_up: number };
  */
 export function changeAgent(
   id: string,
-  { version, url, approval }: AgentChange,
+  { version, url, approval, token }: AgentChange,
 ): Promise<AgentChanged> {
   const body: AgentChange = { version };
   if (url !== undefined) {
@@ -157,6 +177,9 @@ export function changeAgent(
   }
   if (approval !== undefined) {
     body.approval = approval;
+  }
+  if (token !== undefined) {
+    body.token = token;
   }
   return api<AgentChanged>(`${AGENTS_KEY}/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -196,7 +219,83 @@ export type CardProblem =
   | "card_needs_credential"
   | "certificate"
   | "host_forbidden"
-  | "name_unresolved";
+  | "name_unresolved"
+  // Feature 006, request 4: what a saved agent's stored token can be found to be.
+  | "credential_unreadable"
+  | "credential_is_callers";
+
+/**
+ * The service's sentence for a saved agent whose stored token cannot be read with its current
+ * secret (contracts/agents-api.md). The list gives a reason as a sentence and not as a code,
+ * so this sentence is how the console tells such an agent: its form asks for the token again.
+ */
+export const CREDENTIAL_UNREADABLE =
+  "The agent's stored token cannot be read with the current FREYJA_SECRET_KEY; enter it again or remove the agent.";
+
+/** Whether the service says the agent's stored token cannot be read. */
+export function tokenUnreadable(agent: Agent): boolean {
+  return agent.reason === CREDENTIAL_UNREADABLE;
+}
+
+// An address's host as the service compares it: in lowercase, without a trailing dot, and
+// for an IPv6 literal without its brackets. `URL` already writes a name in lowercase and an
+// IP address in its one short form.
+function hostOf(url: URL): string {
+  return url.hostname.replace(/\.$/, "").replace(/^\[(.*)\]$/, "$1");
+}
+
+const LOOPBACK_V4 = /^127(\.\d{1,3}){3}$/;
+const MAPPED_LOOPBACK_V4 =
+  /^::ffff:(127(\.\d{1,3}){3}|7f[0-9a-f]{2}:[0-9a-f]{1,4})$/;
+
+/**
+ * Whether a host names this machine directly, as the service judges it: `localhost`, or a
+ * loopback IP address, also one carried inside an IPv6 one. No name is looked up.
+ */
+function isLocalHost(host: string): boolean {
+  return (
+    host === "localhost" ||
+    LOOPBACK_V4.test(host) ||
+    host === "::1" ||
+    MAPPED_LOOPBACK_V4.test(host)
+  );
+}
+
+function parsed(address: string): URL | null {
+  try {
+    return new URL(address);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a token sent to this address would travel in clear where others can read it
+ * (FR-019): its scheme is `http` and its host is not this machine. The console asks before
+ * such a token is saved; the service accepts it either way and logs a warning. What is no
+ * web address is not judged here: the service refuses it.
+ */
+export function sendsInClear(address: string): boolean {
+  const url = parsed(address);
+  return url !== null && url.protocol === "http:" && !isLocalHost(hostOf(url));
+}
+
+/**
+ * Whether two addresses are one place for a token (FR-011): the same scheme, host, and port,
+ * whatever their paths. A token is kept by a move between two such addresses and discarded by
+ * any other. An address that is no web address is no place a token is kept for.
+ */
+export function samePlace(one: string, other: string): boolean {
+  const a = parsed(one);
+  const b = parsed(other);
+  return (
+    a !== null &&
+    b !== null &&
+    a.protocol === b.protocol &&
+    hostOf(a) === hostOf(b) &&
+    a.port === b.port
+  );
+}
 
 /** What a check found: the agent's card was read again, and nothing was sent to the agent. */
 export type AgentCheck = {

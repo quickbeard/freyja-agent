@@ -109,7 +109,10 @@ paths:
             (another agent, saved or from the environment, is at this address), `agent_limit`
             (twenty agents are saved), or `check_busy` (four card reads are under way on this
             instance), or `agent_unusable` (the card at the address cannot be used; `reason`
-            says which check failed). Nothing is saved.
+            says which check failed). Added by feature 006: `secret_not_configured` (a token is
+            given and `FREYJA_SECRET_KEY` is not set; the message names the setting) and
+            `token_not_allowed` (the token is one a caller presents; the message names the
+            rule, not the value, and not the caller). Nothing is saved.
           content:
             application/json:
               schema:
@@ -154,7 +157,10 @@ paths:
             `agent_changed` (the agent is no longer at `version`), `agent_read_only` (an
             environment agent, or a saved agent that is not in use, which can only be
             removed), `address_taken`, `check_busy`, or `agent_unusable` (the card at the new
-            address cannot be used). Nothing changes.
+            address cannot be used; added by feature 006, `credential_missing` also when a move
+            to another scheme, host, or port would discard the token and the card there asks
+            for one). Added by feature 006: `secret_not_configured` and `token_not_allowed`, as
+            for an add. Nothing changes.
           content:
             application/json:
               schema:
@@ -387,6 +393,16 @@ components:
             password, query, or fragment, and a path with no empty, `.`, or `..` segment, no
             `%`, and no backslash.
         approval: { $ref: "#/components/schemas/Approval", default: required }
+        token:
+          type: string
+          pattern: "^[!-~]{16,4096}$"
+          writeOnly: true
+          description: >
+            Added by feature 006. The agent's token, 16 to 4,096 visible ASCII characters,
+            sent as a bearer token when the card asks for one. Stored encrypted under
+            `FREYJA_SECRET_KEY`; never returned, beyond `token_hint`, and never repeated by a
+            refusal. A card that asks for a bearer token is refused with `agent_unusable`,
+            reason `credential_missing`, when none is given.
     AgentUpdate:
       type: object
       additionalProperties: false
@@ -395,6 +411,15 @@ components:
         version: { type: integer, minimum: 1 }
         url: { type: string, maxLength: 2000 }
         approval: { $ref: "#/components/schemas/Approval" }
+        token:
+          type: [string, "null"]
+          pattern: "^[!-~]{16,4096}$"
+          writeOnly: true
+          description: >
+            Added by feature 006. Left out: the stored token is kept, unless `url` changes the
+            scheme, the host, or the port, which discards it. A string: replaces it. Null:
+            removes it. A change of the token alone is a change: it moves `version`, gives up
+            no task, reads no card, and contacts no agent.
     AgentChanged:
       type: object
       required: [agent, given_up]
@@ -413,7 +438,7 @@ components:
         usable: { type: boolean }
         reason:
           type: [string, "null"]
-          enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, card_needs_credential, certificate, host_forbidden, name_unresolved, null]
+          enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, card_needs_credential, certificate, host_forbidden, name_unresolved, credential_unreadable, credential_is_callers, null]
           description: >
             Added by feature 006: `credential_missing`, a card that asks for a bearer token
             while none is configured. `auth_required` now means a card that asks for a kind of
@@ -421,7 +446,9 @@ components:
             answered 401 or 403; `certificate`, the agent's certificate was not accepted;
             `host_forbidden`, the agent's host leads to a loopback, unspecified, or
             link-local address; `name_unresolved`, the agent's host name could not be
-            resolved.
+            resolved; `credential_unreadable`, the stored token cannot be read with the
+            current `FREYJA_SECRET_KEY`; `credential_is_callers`, the stored token is one a
+            caller presents.
         message: { type: [string, "null"], description: The service's own sentence for `reason`. }
         checked_at: { type: string, format: date-time }
         recorded:
@@ -445,10 +472,11 @@ components:
             code: { type: string, const: agent_unusable }
             reason:
               type: string
-              enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, card_needs_credential, certificate, host_forbidden, name_unresolved]
+              enum: [no_answer, timeout, no_card, unreadable, redirect, too_large, auth_required, credential_missing, no_text, no_interface, card_needs_credential, certificate, host_forbidden, name_unresolved, credential_unreadable, credential_is_callers]
               description: >
                 Added by feature 006, `credential_missing`, `card_needs_credential`,
-                `certificate`, `host_forbidden`, and `name_unresolved`; see
+                `certificate`, `host_forbidden`, `name_unresolved`, `credential_unreadable`,
+                and `credential_is_callers`; see
                 `AgentCheck.reason`.
             message: { type: string }
     ValidationErrors:
@@ -474,5 +502,6 @@ components:
           properties:
             code:
               type: string
-              enum: [agent_not_found, agent_read_only, agent_changed, name_taken, address_taken, agent_limit, check_busy, other_origin, internal]
+              enum: [agent_not_found, agent_read_only, agent_changed, name_taken, address_taken, agent_limit, check_busy, other_origin, internal, secret_not_configured, token_not_allowed]
+              description: Added by feature 006, `secret_not_configured` and `token_not_allowed`.
             message: { type: string }

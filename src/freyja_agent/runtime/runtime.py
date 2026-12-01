@@ -41,6 +41,7 @@ from freyja_agent.config import Settings
 from freyja_agent.delegates.a2a_agents import AgentLink, AgentTransport, default_transport
 from freyja_agent.delegates.a2a_tools import agent_tools
 from freyja_agent.delegates.agent_registry import AgentRegistry, AgentSet
+from freyja_agent.delegates.agent_tokens import callers_in_force
 from freyja_agent.delegates.delegation_worker import DelegationWorker
 from freyja_agent.delegates.mcp_servers import (
     Connect,
@@ -551,6 +552,10 @@ class Runtime:
                 server_names=set(settings.mcp_servers),
                 taken_tool_names=RESERVED_TOOL_NAMES | {tool.name for tool in server_tools},
                 agent_hosts=settings.a2a_agent_hosts,
+                # Feature 006: what a saved agent's stored token is read with, and the
+                # callers' tokens it must not equal.
+                secret=settings.secret_key,
+                caller_tokens=callers_in_force(settings),
             )
             try:
                 agents = await registry.start()
