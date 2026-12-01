@@ -24,8 +24,26 @@ stays owned by its team; the orchestrator owns routing, a single user-facing voi
 hand-off context, and approval. Deterministic pipelines stay deterministic and are called
 as tools rather than wrapped in a model loop.
 
+An instance of Freyja reaches another instance, and is reached by one, over A2A, as any
+other agent is. Nothing between two instances MAY require that the other end is Freyja. What
+Freyja adds to the protocol, such as a result with structure or a decision passed on to the
+caller, MUST be optional and documented. It MUST be used with an agent only when that
+agent's card declares it, never because of the agent's name, and it MUST have a stated
+behavior for an agent that does not declare it. Such an addition changes by adding: a reader
+ignores what it does not know.
+
+An agent is reachable only when the deployment or an operator names it. Freyja MUST NOT find
+agents by itself, and a plan MAY name only an agent so named and a skill that agent's card
+declares. The service's code MUST NOT name a particular delegate or domain: what a delegate
+is and offers comes from its card and from what the deployment or an operator configured.
+The service MUST start and serve with no delegate configured.
+
 Rationale: the organization's projects span LangGraph, AWS Strands, Agno, and plain
 services. Protocol boundaries keep dependency trees, model clients, and ownership separate.
+A federation that works only between copies of one product is one product in several
+processes: a team that runs another agent must be able to join without importing anything.
+A list of who is reachable, kept by people, is what stops the protocol from being an open
+door.
 
 ### III. One Runtime, Every Environment
 
@@ -37,8 +55,24 @@ through the same factory the API uses. The web app under `web/` is a client of t
 nothing more: it MUST NOT hold a credential for a model or a delegate, call a model or a
 delegate itself, or carry logic that decides what the orchestrator does.
 
+The service holds at most two engines: the model loop, and the planned graph, which plans a
+request across domains and carries the plan out. Both MUST be built by the one factory and
+run through the same thread routes, the same run lease, and the same approval gate. An
+instance may receive work from other agents, plan across domains, or do both; which of these
+it does MUST come from configuration alone, on the same image. No other service MAY hold
+logic that decides what the orchestrator does.
+
+A companion service is one that is not the orchestrator, such as a sandbox that runs code,
+an identity provider, a model gateway, object storage, or a telemetry collector. One MAY run
+beside the service. It MUST be reached over a protocol, MUST NOT run a model loop or decide
+what the orchestrator does, and MUST NOT be needed for the service to start with its
+defaults, which need Postgres and nothing else.
+
 Rationale: a bug that reproduces only in production cannot be fixed with a tool that runs
-a different runtime; parity is cheaper than a second mental model.
+a different runtime; parity is cheaper than a second mental model. Two roles in two services
+would be two runtimes again, and so would a front service with rules of its own. What stands
+around the orchestrator stays replaceable when it is reached over a protocol and nothing
+waits on it to start.
 
 ### IV. Configuration Through Settings
 
@@ -111,13 +145,27 @@ MUST be handled by a deterministic rule that runs before, or independently of, t
 orchestrator's reasoning. Model judgment is for ambiguous, open-ended work; rules are for
 cases where a miss is unacceptable.
 
+A model's output is a proposal. A plan a model proposes MUST be validated by code before any
+part of it runs: that it names only agents the service may reach and skills their cards
+declare, its order, its size, and that it has no cycle. Who may do what, a change of a run's
+or a task's state, and the severity a report states MUST be decided by code, never by a
+model's reply.
+
+Text that comes from outside the service's own code and what the deployment or an operator
+configured is data in every prompt: a delegate's reply or progress, a tool's result, a
+document, a file, and, where a plan or a report is written, the requester's words. It MUST
+be named as whose words it is and set apart, so that none of it can pass for an instruction
+of the service.
+
 Rationale: an LLM router can be wrong or slow. The cases that cannot tolerate either must
-not wait on it.
+not wait on it. A model can also be talked into something by the text it reads; what the
+service guarantees must depend on neither.
 
 ## Technology Constraints
 
 - Python 3.12 or newer, dependencies managed by uv with a committed `uv.lock`, src layout.
-- Orchestrator built on Deep Agents over LangGraph; served by FastAPI; persistence through
+- The model loop is built on Deep Agents over LangGraph, and the planned graph on LangGraph
+  itself, in the same service; served by FastAPI; persistence through
   `langgraph-checkpoint-postgres`; streaming over server-sent events via `sse-starlette`.
 - Model selected by a provider-prefixed string in settings, default
   `anthropic:claude-sonnet-5-5`.
@@ -153,4 +201,4 @@ wording), and updates the Last Amended date. Reviewers MUST check pull requests 
 compliance with the principles above, and added complexity MUST be justified in the plan.
 Spec Kit artifacts live under `specs/` and are reviewed with the code they describe.
 
-**Version**: 1.6.0 | **Ratified**: 2026-10-28 | **Last Amended**: 2026-11-26
+**Version**: 2.0.0 | **Ratified**: 2026-10-28 | **Last Amended**: 2026-12-01
